@@ -1,123 +1,28 @@
-import { eq } from 'drizzle-orm';
-import { db, schema as s } from '@morphic/db';
 import { requireAdmin } from '@/lib/actions';
-import { formatCredits } from '@/lib/utils';
 import { getServerTranslation } from '@/lib/i18n/server';
 import { AutoRefresh } from '@/components/AutoRefresh';
-import { memo } from '@/lib/memo';
-import { LIVE_TTL_MS } from '@/lib/refresh';
-import { PAGE_SIZE, cursorAt, keyset, readPageRequest, toPageBoth } from '@/lib/pagination';
-import { KeysetPager } from '@/components/KeysetPager';
-import { keysetLinks } from '@/lib/page-numbers';
-import { CreditCard } from 'lucide-react';
+import { readPageRequest } from '@/lib/pagination';
+import { readTxFilters } from '@/lib/transaction-view';
+import { loadTxPage, loadTxTotals } from './query';
+import { TransactionsView } from './transactions-view';
+
+const REFRESH_EVERY_MS = 15_000;
 
 export default async function AdminTransactions({
   searchParams,
 }: {
-  searchParams: Promise<{ before?: string; after?: string; n?: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   await requireAdmin('finance:read');
   const { t, locale } = await getServerTranslation();
   const sp = await searchParams;
-  const req = readPageRequest(sp);
-  const ks = keyset(s.payments.createdAt, s.payments.id, req);
-
-  const page = await memo(`admin:transactions:${req.dir}:${req.cursor?.at ?? ''}:${req.cursor?.id ?? ''}`, LIVE_TTL_MS, async () => toPageBoth(await db
-    .select({
-      id: s.payments.id,
-      userEmail: s.users.email,
-      provider: s.payments.provider,
-      amountCents: s.payments.amountCents,
-      currency: s.payments.currency,
-      credits: s.payments.credits,
-      status: s.payments.status,
-      createdAt: s.payments.createdAt,
-      cursorAt: cursorAt(s.payments.createdAt),
-    })
-    .from(s.payments)
-    .leftJoin(s.users, eq(s.payments.userId, s.users.id))
-    .where(ks.where)
-    .orderBy(...ks.orderBy)
-    .limit(PAGE_SIZE + 1), req));
-  const payments = page.items;
+  const filters = readTxFilters(sp);
+  const [totals, page] = await Promise.all([loadTxTotals(filters), loadTxPage(filters, readPageRequest(sp))]);
 
   return (
-    <div className="space-y-6 w-full">
-      <AutoRefresh />
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pb-5 border-b border-neutral-200/80">
-        <div>
-          <h1 className="text-xl sm:text-2xl font-heading font-extrabold tracking-tight text-neutral-950 flex items-center gap-2">
-            <CreditCard className="w-5 h-5 text-neutral-700" />
-            {t.admin.transactions.title}
-          </h1>
-          <p className="text-xs sm:text-sm text-neutral-500 mt-0.5">
-            {t.admin.transactions.desc} ({payments.length})
-          </p>
-        </div>
-      </div>
-
-      {/* Transactions Table Card */}
-      <div className="bg-white rounded-2xl border border-neutral-200/90 shadow-xs overflow-hidden">
-        {payments.length === 0 ? (
-          <div className="p-8 text-center text-xs text-neutral-500">{t.admin.transactions.noTransactions}</div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs">
-              <thead>
-                <tr className="border-b border-neutral-200/80 bg-neutral-50/50">
-                  <th className="text-left font-mono font-semibold uppercase tracking-wider text-neutral-500 py-3 px-4">{t.admin.transactions.thDate}</th>
-                  <th className="text-left font-mono font-semibold uppercase tracking-wider text-neutral-500 py-3 px-3">{t.admin.transactions.thUser}</th>
-                  <th className="text-left font-mono font-semibold uppercase tracking-wider text-neutral-500 py-3 px-3">{t.admin.transactions.thGateway}</th>
-                  <th className="text-right font-mono font-semibold uppercase tracking-wider text-neutral-500 py-3 px-3">{t.admin.transactions.thAmount}</th>
-                  <th className="text-right font-mono font-semibold uppercase tracking-wider text-neutral-500 py-3 px-3">{t.admin.transactions.thCredits}</th>
-                  <th className="text-right font-mono font-semibold uppercase tracking-wider text-neutral-500 py-3 px-4">{t.admin.transactions.thStatus}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-neutral-100">
-                {payments.map((p) => (
-                  <tr key={p.id} className="hover:bg-neutral-50/60 transition-colors">
-                    <td className="py-3 px-4 font-mono text-[11px] text-neutral-500 whitespace-nowrap">
-                      {p.createdAt.toLocaleString()}
-                    </td>
-                    <td className="py-3 px-3">
-                      <span className="font-semibold text-neutral-950">{p.userEmail ?? '—'}</span>
-                    </td>
-                    <td className="py-3 px-3 font-mono text-[11px] text-neutral-600 uppercase">
-                      {p.provider}
-                    </td>
-                    <td className="py-3 px-3 text-right font-mono font-semibold text-neutral-950">
-                      {p.currency === 'USD' ? `$${(p.amountCents / 100).toFixed(2)}` : `Rp${formatCredits(p.amountCents)}`}
-                    </td>
-                    <td className="py-3 px-3 text-right font-mono font-semibold text-neutral-900">
-                      +{formatCredits(p.credits)}
-                    </td>
-                    <td className="py-3 px-4 text-right whitespace-nowrap">
-                      {p.status === 'paid' ? (
-                        <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-medium text-neutral-700">
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" aria-hidden="true" />
-                          {t.admin.status.paid}
-                        </span>
-                      ) : p.status === 'pending' ? (
-                        <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-medium text-amber-700">
-                          <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" aria-hidden="true" />
-                          {t.admin.status.pending}
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-medium text-neutral-500">
-                          <span className="w-1.5 h-1.5 rounded-full bg-neutral-400 shrink-0" aria-hidden="true" />
-                          {p.status}
-                        </span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-      <KeysetPager {...keysetLinks({ path: '/admin/transactions', n: sp.n, ...page })} en={locale === 'en'} />
-    </div>
+    <>
+      <AutoRefresh intervalMs={REFRESH_EVERY_MS} />
+      <TransactionsView filters={filters} totals={totals} page={page} n={sp.n} en={locale === 'en'} title={t.admin.transactions.title} />
+    </>
   );
 }
