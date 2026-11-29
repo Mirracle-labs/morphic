@@ -2,7 +2,7 @@
 // Totals only: no user, key or request ever leaves this module.
 import { and, eq, gte, isNotNull, sql } from 'drizzle-orm';
 import { db, schema as s } from '@morphic/db';
-import { makerByPrefix, makerFromId } from './model-maker';
+import { logoForMaker, makerByPrefix, makerFromId } from './model-maker';
 import { matchSnapshot, type SnapshotModel } from './model-catalog';
 import snapshot from '@/data/model-catalog.json';
 
@@ -83,7 +83,7 @@ export async function loadModelAnalytics(): Promise<PublicAnalytics> {
       key: r.key,
       name: snap?.name ?? r.name,
       group,
-      logo: snap?.makerLogo ?? makerByPrefix(r.key)?.logo ?? logoByMaker.get(group.toLowerCase()) ?? null,
+      logo: snap?.makerLogo ?? makerByPrefix(r.key)?.logo ?? logoByMaker.get(group.toLowerCase()) ?? logoForMaker(group) ?? null,
       output: snap?.output.length ? snap.output : ['text'],
       subtitle: group,
     });
