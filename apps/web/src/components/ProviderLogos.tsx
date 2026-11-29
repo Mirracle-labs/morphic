@@ -2,7 +2,7 @@
 
 import Image from 'next/image';
 import { Cpu } from 'lucide-react';
-import { makerByPrefix } from '@/lib/model-maker';
+import { logoForMaker, makerByPrefix, makerFromId } from '@/lib/model-maker';
 
 interface LogoProps {
   className?: string;
@@ -77,6 +77,11 @@ export function ModelProviderLogo({ provider = '', className = 'w-4 h-4' }: { pr
   }
   if (p.includes('01.ai') || /\byi\b/.test(p)) {
     return <YiLogo className={className} />;
+  }
+  const maker = makerFromId(provider || '');
+  const byMaker = logoForMaker(maker);
+  if (byMaker) {
+    return <Image src={byMaker} alt={maker} width={24} height={24} unoptimized className={className} />;
   }
   return <Cpu className={`${className} text-neutral-500`} role="img" aria-label="Unknown provider" />;
 }
