@@ -20,7 +20,9 @@ export const MAKER_BY_PREFIX: Record<string, { maker: string; logo: string }> = 
   stepfun: { maker: 'StepFun', logo: '/logos/catalog/jieyuexingchen.svg' },
   inclusionai: { maker: 'inclusionAI', logo: '/logos/catalog/inclusionai.svg' },
   meituan: { maker: 'Meituan', logo: '/logos/catalog/long-cat.svg' },
-  baidu: { maker: 'Baidu', logo: '/logos/catalog/variant28.svg' },
+  baidu: { maker: 'Baidu', logo: '/logos/baidu-color.svg' },
+  nvidia: { maker: 'NVIDIA', logo: '/logos/nvidia-color.svg' },
+  liquid: { maker: 'Liquid AI', logo: '/logos/liquid.svg' },
   bfl: { maker: 'Black Forest Labs', logo: '/logos/catalog/bfi.svg' },
   klingai: { maker: 'KlingAI', logo: '/logos/catalog/keling.svg' },
   pixverse: { maker: 'PixVerse', logo: '/logos/catalog/pixverse.svg' },
@@ -43,6 +45,9 @@ const MAKERS: [RegExp, string][] = [
   [/glm|zhipu/i, 'Zhipu'],
   [/minimax/i, 'MiniMax'],
   [/gemini|google/i, 'Google'],
+  [/ernie|baidu/i, 'Baidu'],
+  [/nemotron|nvidia/i, 'NVIDIA'],
+  [/\blfm|liquid/i, 'Liquid AI'],
 ];
 
 export const makerByPrefix = (publicModelId: string) =>
@@ -50,3 +55,7 @@ export const makerByPrefix = (publicModelId: string) =>
 
 export const makerFromId = (publicModelId: string) =>
   makerByPrefix(publicModelId)?.maker ?? MAKERS.find(([re]) => re.test(publicModelId))?.[1] ?? 'Other';
+
+/** Logo for a maker name ("Baidu", "NVIDIA"), for ids that resolved by keyword rather than prefix. */
+export const logoForMaker = (maker: string) =>
+  Object.values(MAKER_BY_PREFIX).find((v) => v.maker.toLowerCase() === maker.toLowerCase())?.logo;

@@ -87,11 +87,14 @@ const logo = (url) => {
   return icons.get(url);
 };
 
+// Upstream ships a generic placeholder for some makers; use our vendored LobeHub mark instead.
+const MAKER_LOGO_OVERRIDE = { Baidu: '/logos/baidu-color.svg' };
+
 const models = raw.map((m) => ({
   slug: m.slug,
   name: m.name.includes(': ') ? m.name.slice(m.name.indexOf(': ') + 2) : m.name,
   maker: m.authorName,
-  makerLogo: logo(m.iconUrl),
+  makerLogo: MAKER_LOGO_OVERRIDE[m.authorName] ?? logo(m.iconUrl),
   description: m.description || null,
   aliases: m.aliases ?? [],
   input: list(m.input_modalities),

@@ -4533,7 +4533,7 @@
    "slug": "baidu/ernie-5.1",
    "name": "ERNIE 5.1",
    "maker": "Baidu",
-   "makerLogo": "/logos/catalog/variant28.svg",
+   "makerLogo": "/logos/baidu-color.svg",
    "description": "The new-generation Wenxin model, Wenxin 5.1, is a natively multimodal large model. It adopts a native unified multimodal modeling approach to jointly model text, images, audio, and video, providing comprehensive multimodal capabilities. Wenxin 5.1’s core abilities have been comprehensively upgraded and it performs excellently on benchmark datasets, with particularly strong results in multimodal understanding, instruction following, creative writing, factuality, agent planning, and tool use",
    "aliases": [
     "ernie-5.1"
@@ -6388,7 +6388,7 @@
    "slug": "baidu/ernie-5.0-thinking-preview",
    "name": "ERNIE 5.0",
    "maker": "Baidu",
-   "makerLogo": "/logos/catalog/variant28.svg",
+   "makerLogo": "/logos/baidu-color.svg",
    "description": "The new-generation Wenxin model, Wenxin 5.0, is a natively multimodal large model. It adopts a native unified multimodal modeling approach to jointly model text, images, audio, and video, providing comprehensive multimodal capabilities. Wenxin 5.0’s core abilities have been comprehensively upgraded and it performs excellently on benchmark datasets, with particularly strong results in multimodal understanding, instruction following, creative writing, factuality, agent planning, and tool use",
    "aliases": [
     "ernie-5.0-thinking-preview"

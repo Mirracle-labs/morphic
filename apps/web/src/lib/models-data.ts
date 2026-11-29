@@ -5,7 +5,7 @@ import { eq, sql } from 'drizzle-orm';
 import { db, schema as s } from '@morphic/db';
 import { memo } from './memo';
 import { SLOW_TTL_MS } from './refresh';
-import { makerByPrefix, makerFromId } from './model-maker';
+import { logoForMaker, makerByPrefix, makerFromId } from './model-maker';
 import { matchSnapshot, type SnapshotModel } from './model-catalog';
 import snapshot from '@/data/model-catalog.json';
 
@@ -71,7 +71,7 @@ export const loadPublicModels = () =>
           id: r.id,
           name: r.name,
           maker,
-          makerLogo: snap?.makerLogo ?? makerByPrefix(r.id)?.logo ?? logoByMaker.get(maker.toLowerCase()) ?? null,
+          makerLogo: snap?.makerLogo ?? makerByPrefix(r.id)?.logo ?? logoByMaker.get(maker.toLowerCase()) ?? logoForMaker(maker) ?? null,
           contextLength: r.contextLength,
         };
       });
