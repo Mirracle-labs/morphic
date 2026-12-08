@@ -132,15 +132,25 @@ export function createSyncTracker(deps: SyncTrackerDeps) {
   }
 
   /** The primary looks older than local. Logged every time, alerted once until a sync succeeds. */
-  function block(label: string, fields: Record<string, KvValue>, err: unknown): void {
+  function block(label: string, fields: Record<string, KvValue>, err: unknown, reason = 'primary-behind'): void {
     const detail = sanitizeErrorForLog(err);
-    deps.log.error(`[db-sync] BLOCKED reason=primary-behind ${label} ${kv({ ...fields, error: JSON.stringify(detail) })}`);
+    deps.log.error(`[db-sync] BLOCKED reason=${reason} ${label} ${kv({ ...fields, error: JSON.stringify(detail) })}`);
     if (blocked) return;
     blocked = true;
-    dispatch(
-      `🚨 [DB SYNC] Sync ke Postgres lokal DIBLOKIR: database utama lebih tertinggal daripada lokal. Data lokal tidak diubah. Periksa DATABASE_URL sebelum lanjut.`,
-      { type: 'db_sync_blocked', label, ...fields, detail },
-    );
+    if (reason === 'primary-behind') {
+      dispatch(
+        `🚨 [DB SYNC] Sync ke Postgres lokal DIBLOKIR: database utama lebih tertinggal daripada lokal. Data lokal tidak diubah. Periksa DATABASE_URL sebelum lanjut.`,
+        { type: 'db_sync_blocked', label, ...fields, detail },
+      );
+    } else {
+      dispatch(`🚨 [DB SYNC] Mirror ke Postgres lokal bermasalah (${reason}). Lihat log [db-sync] BLOCKED.`, {
+        type: 'db_sync_blocked',
+        label,
+        ...fields,
+        detail,
+        reason,
+      });
+    }
   }
 
   function status(): DbSyncStatus {

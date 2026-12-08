@@ -26,6 +26,8 @@ import {
   type SyncLogger,
   type SyncTracker,
 } from './db-sync-log';
+import { syncEngine } from './sync-engine';
+import { runMirrorHealthJob } from './db-mirror-monitor';
 
 let lastParitySnapshot: DatabaseParityReport | null = null;
 let unsubscribeFailover: (() => void) | null = null;
@@ -180,6 +182,7 @@ export async function runFallbackSyncJob(
   trigger: 'periodic' | 'boot',
   deps: FallbackSyncJobDeps = {},
 ): Promise<void> {
+  if (deps.run === undefined && syncEngine() === 'replication') return runMirrorHealthJob(trigger);
   const run = deps.run ?? runPeriodicFallbackSync;
   const log = deps.log ?? consoleSyncLogger;
   const tracker = deps.tracker ?? dbSyncTracker;
@@ -248,12 +251,19 @@ export function logStartupConfig(log: SyncLogger = consoleSyncLogger): void {
       fallback: fallbackUrl ? safeHostLabel(fallbackUrl) : 'not-configured',
       activeTarget: state.activeTarget,
       failover: state.failoverEnabled ? 'on' : 'off',
-      syncOnWrite: fallbackUrl && syncOnWrite ? 'on' : 'off',
+      syncOnWrite: fallbackUrl && syncOnWrite && syncEngine() === 'legacy' ? 'on' : 'off',
       debounceMs: Number.isFinite(debounce) ? debounce : 1500,
       periodicIntervalMs: fallbackUrl && periodicOn ? interval : 'off',
       syncOnBoot: fallbackUrl && syncOnBoot ? 'on' : 'off',
+      engine: syncEngine(),
     })}`,
   );
+  if (syncEngine() === 'replication' && state.failoverEnabled) {
+    log.warn('[db-sync] startup WARNING: DB_SYNC_ENGINE=replication with failover on — any write to the fallback breaks replication. Set DB_FAILOVER_ENABLED=false');
+  }
+  if (syncEngine() === 'replication' && !periodicOn) {
+    log.error('[db-sync] startup ERROR: DB_SYNC_ENGINE=replication but DB_SYNC_INTERVAL_MS is 0 — the mirror health check never runs and a broken mirror would go unnoticed');
+  }
 
   if (!fallbackUrl) {
     log.warn(
@@ -271,7 +281,7 @@ export function logStartupConfig(log: SyncLogger = consoleSyncLogger): void {
       '[db-sync] startup WARNING: fallback host is not loopback (127.0.0.1/localhost) — make sure it is a private network address and never public',
     );
   }
-  if (process.env.DB_FAILOVER_ENABLED === 'false') {
+  if (process.env.DB_FAILOVER_ENABLED === 'false' && syncEngine() === 'legacy') {
     log.warn('[db-sync] startup WARNING: auto-failover is OFF (DB_FAILOVER_ENABLED=false); syncing still runs');
   }
   if (process.env.DB_FORCE_FALLBACK === 'true') {
@@ -298,6 +308,7 @@ export interface StartupCheckDeps {
 }
 
 async function defaultBootSync(): Promise<void> {
+  if (syncEngine() === 'replication') return runMirrorHealthJob('boot');
   const leaseMs = dbSyncIntervalMs(process.env, () => {}) || DEFAULT_DB_SYNC_INTERVAL_MS;
   const outcome = await runLeased('db-fallback-sync', leaseMs, () => runFallbackSyncJob('boot'));
   if (outcome === 'skipped_lease_held') {

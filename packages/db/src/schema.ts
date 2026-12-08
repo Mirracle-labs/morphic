@@ -658,7 +658,7 @@ export const abuseCases = pgTable(
     resolutionNote: text('resolution_note'),
     resolvedBy: uuid('resolved_by').references(() => users.id, { onDelete: 'set null' }),
     createdAt: now(),
-    updatedAt: now(),
+    updatedAt: updatedAt(),
     resolvedAt: timestamp('resolved_at', { withTimezone: true }),
   },
   (t) => [
