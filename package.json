@@ -23,6 +23,9 @@
     "db:e2e": "pnpm --filter @morphic/db e2e",
     "db:parity": "pnpm --filter @morphic/db parity",
     "db:sync-fallback": "pnpm --filter @morphic/db sync-fallback",
+    "db:mirror-bootstrap": "pnpm --filter @morphic/db mirror-bootstrap",
+    "db:mirror-verify": "pnpm --filter @morphic/db mirror-verify",
+    "db:switch-to-cold": "pnpm --filter @morphic/db switch-to-cold",
     "db:sync-to-primary": "pnpm --filter @morphic/db sync-to-primary"
   },
   "devDependencies": {

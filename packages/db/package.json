@@ -22,6 +22,9 @@
     "parity": "tsx src/cli-parity.ts",
     "sync-fallback": "tsx src/cli-sync.ts",
     "sync-to-primary": "tsx src/cli-sync-to-primary.ts",
+    "mirror-bootstrap": "tsx src/cli-mirror-bootstrap.ts",
+    "mirror-verify": "tsx src/cli-mirror-verify.ts",
+    "switch-to-cold": "tsx src/cli-switch-to-cold.ts",
     "setup:manual": "tsx scripts/setup-manual-test.ts",
     "packages:tokenomics": "tsx scripts/tokenomics-packages.ts",
     "typecheck": "tsc --noEmit"
