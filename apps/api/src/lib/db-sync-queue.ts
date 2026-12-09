@@ -16,6 +16,7 @@ import {
   type SyncLogger,
   type SyncTracker,
 } from './db-sync-log';
+import { syncEngine } from './sync-engine';
 
 export type { TargetedSyncInput };
 
@@ -35,7 +36,7 @@ export function runExclusiveSync<T>(fn: () => Promise<T>): Promise<T> {
 
 export type SyncEnabledState =
   | { enabled: true }
-  | { enabled: false; reason: 'fallback-not-configured' | 'disabled-by-config' | 'failover-active' };
+  | { enabled: false; reason: 'fallback-not-configured' | 'disabled-by-config' | 'failover-active' | 'replication-engine' };
 
 export interface TargetedRunSummary {
   userId?: string;
@@ -125,7 +126,7 @@ export function createTargetedSyncQueue(deps: TargetedSyncQueueDeps) {
       } catch (err) {
         lastErr = err;
         if (isPrimaryBehind(err)) {
-          deps.tracker.block('kind=targeted', ids, err);
+          deps.tracker.block('kind=targeted', ids, err, (err as { reason?: string }).reason ?? 'primary-behind');
           return;
         }
         if (isAbort(err)) {
@@ -158,7 +159,7 @@ export function createTargetedSyncQueue(deps: TargetedSyncQueueDeps) {
       return;
     } catch (fullErr) {
       if (isPrimaryBehind(fullErr)) {
-        deps.tracker.block('kind=full', { trigger: 'escalation' }, fullErr);
+        deps.tracker.block('kind=full', { trigger: 'escalation' }, fullErr, (fullErr as { reason?: string }).reason ?? 'primary-behind');
         return;
       }
       if (isAbort(fullErr)) {
@@ -250,6 +251,7 @@ const envNumber = (name: string, fallback: number): number => {
 
 function checkSyncOnWriteEnabled(): SyncEnabledState {
   if (!getFallbackConnectionString()) return { enabled: false, reason: 'fallback-not-configured' };
+  if (syncEngine() === 'replication') return { enabled: false, reason: 'replication-engine' };
   if (process.env.DB_SYNC_ON_WRITE === 'false') return { enabled: false, reason: 'disabled-by-config' };
   if (getDbFailoverState().activeTarget !== 'primary') return { enabled: false, reason: 'failover-active' };
   return { enabled: true };
