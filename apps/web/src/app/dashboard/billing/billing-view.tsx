@@ -569,6 +569,8 @@ export function BillingView({
                                       externalId: p.externalId,
                                       provider: p.provider,
                                       status: status,
+                                      amountCents: p.amountCents,
+                                      currency: p.currency ?? 'IDR',
                                     });
                                   }}
                                   type="button"

@@ -139,6 +139,9 @@ interface CheckoutModalProps {
     externalId?: string;
     provider: string;
     status: string;
+    /** What the open invoice charges: the package price on the day it was created. */
+    amountCents?: number;
+    currency?: string;
   } | null;
   /** Preferred gateway for a new payment (the billing page's currency switch). */
   provider?: 'duitku' | 'paypal';
@@ -179,9 +182,15 @@ export function CheckoutModal({ pkg, existingPayment, provider, giftCard, sample
     existingPayment ? (existingPayment.provider === 'paypal' ? 'paypal' : 'duitku') : provider ?? (locale === 'en' ? 'paypal' : 'duitku')
   );
 
-  const idrPrice = packagePriceIdr(pkg.priceCents, pkg.currency);
+  // While a resumed invoice is still open, quote its own amount: the package price may have changed since,
+  // and the QR charges what was invoiced. A new payment (idle/error) is created at today's package price.
+  const quoted =
+    existingPayment?.amountCents != null && (status === 'waiting' || status === 'pending_paypal')
+      ? { priceCents: existingPayment.amountCents, currency: existingPayment.currency ?? pkg.currency ?? 'IDR' }
+      : pkg;
+  const idrPrice = packagePriceIdr(quoted.priceCents, quoted.currency);
 
-  const usdPrice = (packagePriceUsdCents(pkg.priceCents, pkg.currency) / 100).toFixed(2);
+  const usdPrice = (packagePriceUsdCents(quoted.priceCents, quoted.currency) / 100).toFixed(2);
 
   const isUSD = paymentProvider === 'paypal';
 
@@ -493,7 +502,7 @@ export function CheckoutModal({ pkg, existingPayment, provider, giftCard, sample
   const en = locale === 'en';
   const priceLabel = isUSD ? `$${usdPrice}` : `Rp${idrPrice.toLocaleString('id-ID')}`;
   // Promo: the base-rate price, struck through beside what is actually charged.
-  const listPrice = pkg.kind ? fmtListPrice(pkg as BillingPackage, isUSD) : null;
+  const listPrice = pkg.kind ? fmtListPrice({ ...(pkg as BillingPackage), ...quoted }, isUSD) : null;
   const resolving = status === 'waiting' || status === 'pending_paypal' || status === 'creating';
   const focusRing = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950 focus-visible:ring-offset-2';
   const sampleKey = provisionedToken || 'mp-live-...';
@@ -846,7 +855,7 @@ export function CheckoutModal({ pkg, existingPayment, provider, giftCard, sample
             body = (
               <button id="checkout-pay-btn" type="button" onClick={handleCreateDuitkuPayment} className={primary}>
                 <QrCode className="h-4 w-4" aria-hidden="true" />
-                {existingPayment ? (en ? 'Reopen QRIS invoice' : 'Buka lagi invoice QRIS') : en ? `Pay ${priceLabel} with QRIS` : `Bayar ${priceLabel} dengan QRIS`}
+                {en ? `Pay ${priceLabel} with QRIS` : `Bayar ${priceLabel} dengan QRIS`}
               </button>
             );
           } else if (paymentProvider === 'duitku' && status === 'waiting') {
