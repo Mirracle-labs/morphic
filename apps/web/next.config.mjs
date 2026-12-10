@@ -40,16 +40,16 @@ const nextConfig = {
           value: 'camera=(), microphone=(), geolocation=(), browsing-topics=()',
         },
         // Enforced. Every browser fetch is same-origin (/api/backend proxies the gateway), so the
-        // only third parties are reCAPTCHA, the PayPal JS SDK and Google Fonts (root layout). 'unsafe-inline' stays for
+        // only third parties are reCAPTCHA and the PayPal JS SDK. 'unsafe-inline' stays for
         // Next's inline bootstrap (no nonces); 'unsafe-eval' only in dev for React Refresh.
         {
           key: 'Content-Security-Policy',
           value: [
             "default-src 'self'",
             `script-src 'self' 'unsafe-inline'${process.env.NODE_ENV === 'production' ? '' : " 'unsafe-eval'"} https://www.google.com https://www.gstatic.com https://www.paypal.com https://www.sandbox.paypal.com`,
-            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+            "style-src 'self' 'unsafe-inline'",
             "img-src 'self' data: blob: https:",
-            "font-src 'self' data: https://fonts.gstatic.com https://www.paypalobjects.com",
+            "font-src 'self' data: https://www.paypalobjects.com",
             "connect-src 'self' https://www.google.com https://www.paypal.com https://www.sandbox.paypal.com https://*.paypal.com",
             "frame-src https://www.google.com https://www.paypal.com https://www.sandbox.paypal.com",
             "object-src 'none'",
