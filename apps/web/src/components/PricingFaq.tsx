@@ -4,6 +4,8 @@ import { useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useTranslation } from '@/lib/i18n';
 import { Plus } from 'lucide-react';
+import { TOKEN_PACK_HOURS } from '@morphic/shared/credits';
+import { fmtDuration, fmtPrice, fmtTokens, type BillingPackage } from '@/lib/billing-format';
 
 const EASE = [0.16, 1, 0.3, 1] as const;
 
@@ -15,12 +17,12 @@ interface BillingFaqItem {
 const BILLING_FAQS: BillingFaqItem[] = [
   {
     q: {
-      id: 'Apakah saldo kuota kredit memiliki masa kedaluwarsa?',
-      en: 'Do purchased credit balances have an expiration date?',
+      id: 'Apakah kredit yang saya beli bisa kedaluwarsa?',
+      en: 'Do purchased credits expire?',
     },
     a: {
-      id: 'Tidak ada kedaluwarsa sama sekali. Saldo kredit yang Anda beli di Morphic aktif selamanya dan tidak akan pernah hangus, bahkan jika Anda tidak menggunakannya selama berbulan-bulan.',
-      en: 'No expiration date whatsoever. Purchased credits in Morphic remain active forever and never expire, even if unused for months.',
+      id: `Saldo (isi saldo) tidak pernah hangus. Token pack berlaku ${TOKEN_PACK_HOURS / 24} hari sejak dibeli, dan Unlimited Pass berlaku sesuai durasinya.`,
+      en: `Balance top-ups never expire. Token packs are valid for ${TOKEN_PACK_HOURS / 24} days from purchase, and an Unlimited Pass lasts for its stated duration.`,
     },
   },
   {
@@ -29,8 +31,8 @@ const BILLING_FAQS: BillingFaqItem[] = [
       en: 'What payment methods are supported by Morphic?',
     },
     a: {
-      id: 'Kami mendukung QRIS nasional otomatis. Anda bisa membayar menggunakan m-Banking (BCA, Mandiri, BNI, BRI, CIMB, Permata, dll) maupun dompet digital e-wallet (GoPay, OVO, Dana, ShopeePay, LinkAja). Saldo masuk otomatis dalam 3-5 detik.',
-      en: 'We support instant national QRIS. Pay easily via local m-Banking (BCA, Mandiri, BNI, BRI, etc.) or popular e-wallets (GoPay, OVO, Dana, ShopeePay). Balance is credited automatically in 3-5 seconds.',
+      id: 'QRIS dalam Rupiah, bisa dibayar dari m-Banking atau e-wallet apa pun yang mendukung QRIS (GoPay, OVO, Dana, ShopeePay, dll). Dari luar Indonesia, bayar dengan PayPal dalam USD. Kredit masuk otomatis begitu pembayaran terkonfirmasi.',
+      en: 'QRIS in Rupiah, payable from any m-Banking app or e-wallet that supports QRIS (GoPay, OVO, Dana, ShopeePay, and others). Outside Indonesia, pay with PayPal in USD. Credits arrive automatically once the payment is confirmed.',
     },
   },
   {
@@ -41,16 +43,6 @@ const BILLING_FAQS: BillingFaqItem[] = [
     a: {
       id: 'Tidak ada biaya langganan bulanan. Sistem kami 100% Pay-As-You-Go: Anda hanya membayar saat Anda melakukan top-up kuota kredit, tanpa kartu kredit internasional dan tanpa komitmen biaya rutin.',
       en: 'No monthly subscription fees. Morphic is strictly Pay-As-You-Go: you only pay when topping up credits, without foreign credit card friction and zero recurring commitments.',
-    },
-  },
-  {
-    q: {
-      id: 'Bagaimana cara kerja Pass Harian (Daily Pass)?',
-      en: 'How does the 24-Hour Daily Pass work?',
-    },
-    a: {
-      id: 'Pass Harian (mulai Rp 2.500) memberikan akses penggunaan unlimited untuk model AI pilihan Anda selama 24 jam penuh sejak waktu aktivasi. Sangat ideal untuk sesi sprint coding atau hackathon tanpa memikirkan token.',
-      en: 'Daily Passes (starting from Rp 2,500) grant unlimited access to a selected AI model for a full 24-hour window from activation. Perfect for intense coding sprints or hackathons.',
     },
   },
   {
@@ -75,8 +67,27 @@ const BILLING_FAQS: BillingFaqItem[] = [
   },
 ];
 
-export default function PricingFaq() {
+/** The pass answer quotes the cheapest active pass, so it never names a price or cap we do not sell. */
+function passFaq(packages: BillingPackage[]): BillingFaqItem | null {
+  const pass = packages.filter((p) => p.kind === 'unlimited').sort((a, b) => (a.priceCents ?? 0) - (b.priceCents ?? 0))[0];
+  if (!pass) return null;
+  const hours = pass.durationHours ?? 24;
+  const text = (en: boolean) => {
+    const model = pass.modelDisplayName ?? (en ? 'one model' : 'satu model');
+    return en
+      ? `A pass (from ${fmtPrice(pass, true)}, or ${fmtPrice(pass, false)} via QRIS) lets you use ${model} without a multiplier for ${fmtDuration(hours, true)} from activation, up to ${fmtTokens(pass.creditAllowance, true)} a day.`
+      : `Pass (mulai ${fmtPrice(pass, false)}) memberi akses ${model} tanpa multiplier selama ${fmtDuration(hours, false)} sejak aktif, maksimal ${fmtTokens(pass.creditAllowance, false)} per hari.`;
+  };
+  return {
+    q: { id: 'Bagaimana cara kerja Unlimited Pass?', en: 'How does the Unlimited Pass work?' },
+    a: { id: text(false), en: text(true) },
+  };
+}
+
+export default function PricingFaq({ packages = [] }: { packages?: BillingPackage[] }) {
   const { locale } = useTranslation();
+  const pass = passFaq(packages);
+  const faqs = pass ? [...BILLING_FAQS.slice(0, 3), pass, ...BILLING_FAQS.slice(3)] : BILLING_FAQS;
   const [openIndex, setOpenIndex] = useState<number | null>(0);
   const [hovered, setHovered] = useState<number | null>(null);
   const spring = { type: 'spring' as const, stiffness: 380, damping: 34 };
@@ -127,13 +138,13 @@ export default function PricingFaq() {
                   </motion.span>
                 </AnimatePresence>
               </span>
-              <span className="mb-2 font-mono text-sm text-neutral-400">/ {String(BILLING_FAQS.length).padStart(2, '0')}</span>
+              <span className="mb-2 font-mono text-sm text-neutral-400">/ {String(faqs.length).padStart(2, '0')}</span>
             </div>
           </motion.div>
 
           {/* Right Column Accordion List */}
           <ul onMouseLeave={() => setHovered(null)} className="flex flex-col gap-1">
-            {BILLING_FAQS.map((faq, idx) => {
+            {faqs.map((faq, idx) => {
               const isOpen = openIndex === idx;
               const question = faq.q[locale] || faq.q.en || faq.q.id;
               const answer = faq.a[locale] || faq.a.en || faq.a.id;

@@ -3,6 +3,7 @@ export const dynamic = 'force-dynamic';
 import { headers } from 'next/headers';
 import { getSessionSafe } from '@/lib/auth';
 import { loadPublicPackages } from '@/lib/public-packages';
+import { loadPublicModels } from '@/lib/models-data';
 import Navbar from '@/components/Navbar';
 import PricingPlans from '@/components/PricingPlans';
 import PricingCalculator from '@/components/PricingCalculator';
@@ -24,10 +25,18 @@ export default async function PricingPage() {
   } catch (err) {
     console.warn('[PricingPage] Session check failed, rendering as guest:', err);
   }
-  const packages = await loadPublicPackages().catch((err) => {
-    console.warn('[PricingPage] Package catalogue read failed:', err);
-    return [];
-  });
+  const [packages, models] = await Promise.all([
+    loadPublicPackages().catch((err) => {
+      console.warn('[PricingPage] Package catalogue read failed:', err);
+      return [];
+    }),
+    loadPublicModels()
+      .then((l) => l.models)
+      .catch((err) => {
+        console.warn('[PricingPage] Model list read failed:', err);
+        return [];
+      }),
+  ]);
 
   return (
     <main className="min-h-screen bg-[#fafafa] text-neutral-900 selection:bg-neutral-900 selection:text-white relative flex flex-col justify-between overflow-x-clip">
@@ -37,14 +46,14 @@ export default async function PricingPage() {
       {/* 2. Core Pricing Tiers & Daily Passes */}
       <PricingPlans packages={packages} isLoggedIn={!!session} showPricingHubLink={false} />
 
-      {/* 3. Interactive Token Savings Calculator */}
-      <PricingCalculator />
+      {/* 3. Cost calculator over the live model prices */}
+      <PricingCalculator models={models} isLoggedIn={!!session} />
 
       {/* 4. Comprehensive Feature Comparison Matrix */}
       <PricingComparisonTable packages={packages} isLoggedIn={!!session} />
 
       {/* 5. Dedicated Billing & Payment FAQ */}
-      <PricingFaq />
+      <PricingFaq packages={packages} />
 
       {/* 6. Closing: every model into one key */}
       <ClosingKey />

@@ -1,84 +1,24 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
 import { motion, animate, useMotionValue, useTransform } from 'framer-motion';
 import { useTranslation } from '@/lib/i18n';
-import { ArrowRight, Check, ShieldCheck, Sparkles } from 'lucide-react';
+import { ArrowRight } from 'lucide-react';
+import { BALANCE_CREDITS_PER_IDR, IDR_PER_1M_BASE_TOKENS, IDR_PER_USD } from '@morphic/shared/credits';
+import { fmtCompact, fmtIdrPer1m, fmtMultiplier } from '@/lib/billing-format';
+import { loginUrl } from '@/lib/safe-next';
+import type { PublicModel } from '@/lib/models-data';
 
 const EASE = [0.16, 1, 0.3, 1] as const;
 
-interface ModelRate {
-  id: string;
-  name: string;
-  provider: string;
-  logo: string;
-  officialRatePerMillion: number; // in IDR equivalent with valas card fee
-  morphicRatePerMillion: number; // in IDR
-}
-
-const MODELS_DATA: ModelRate[] = [
-  {
-    id: 'deepseek-v4',
-    name: 'DeepSeek V4',
-    provider: 'DeepSeek',
-    logo: '/logos/deepseek-color.svg',
-    officialRatePerMillion: 8500,
-    morphicRatePerMillion: 2500,
-  },
-  {
-    id: 'qwen-max',
-    name: 'Qwen Max',
-    provider: 'Alibaba Cloud',
-    logo: '/logos/qwen-color.svg',
-    officialRatePerMillion: 42000,
-    morphicRatePerMillion: 13000,
-  },
-  {
-    id: 'kimi-coding',
-    name: 'Kimi Coding',
-    provider: 'Moonshot AI',
-    logo: '/logos/kimi-color.svg',
-    officialRatePerMillion: 38000,
-    morphicRatePerMillion: 12000,
-  },
-  {
-    id: 'MiniMaxAI/MiniMax-M2.7',
-    name: 'MiniMax M2.7',
-    provider: 'MiniMax',
-    logo: '/logos/minimax-color.svg',
-    officialRatePerMillion: 28000,
-    morphicRatePerMillion: 8000,
-  },
-  {
-    id: 'DeepSeek-V4-Flash-0731',
-    name: 'DeepSeek V4 Flash',
-    provider: 'DeepSeek',
-    logo: '/logos/deepseek-color.svg',
-    officialRatePerMillion: 6500,
-    morphicRatePerMillion: 2000,
-  },
-];
-
-const PRESETS = [
-  { label: '500K', labelEn: '500K', value: 0.5 },
-  { label: '2 Juta', labelEn: '2M', value: 2 },
-  { label: '10 Juta', labelEn: '10M', value: 10 },
-  { label: '30 Juta', labelEn: '30M', value: 30 },
-  { label: '80 Juta', labelEn: '80M', value: 80 },
-];
+const PRESETS = [0.5, 2, 10, 30, 80];
 
 /** Smooth rolling price component matching Morphic PricingPlans */
-function RollingNumber({ value, locale }: { value: number; locale: string }) {
+function RollingNumber({ value, format }: { value: number; format: (v: number) => string }) {
   const mv = useMotionValue(value);
-  const text = useTransform(mv, (v) =>
-    new Intl.NumberFormat(locale === 'en' ? 'en-US' : 'id-ID', {
-      style: 'currency',
-      currency: 'IDR',
-      maximumFractionDigits: 0,
-    }).format(Math.round(v)),
-  );
+  const text = useTransform(mv, format);
 
   useEffect(() => {
     const c = animate(mv, value, { duration: 0.65, ease: EASE });
@@ -88,32 +28,79 @@ function RollingNumber({ value, locale }: { value: number; locale: string }) {
   return <motion.span className="tabular-nums">{text}</motion.span>;
 }
 
-export default function PricingCalculator() {
+/** Monthly cost of a model at its live price. Indonesian pays in Rupiah, English sees USD, like Billing. */
+export default function PricingCalculator({ models, isLoggedIn = false }: { models: PublicModel[]; isLoggedIn?: boolean }) {
   const { locale } = useTranslation();
   const en = locale === 'en';
 
-  const [selectedModelId, setSelectedModelId] = useState<string>('deepseek-v4');
-  const [tokensMillions, setTokensMillions] = useState<number>(10);
+  // Start on a paid model: a free one would show 0 and say nothing about cost.
+  const [selectedModelId, setSelectedModelId] = useState<string>(
+    () => (models.find((m) => m.inputCreditsPer1m >= 1_000_000) ?? models[0])?.id ?? '',
+  );
+  const [inputMillions, setInputMillions] = useState<number>(10);
+  const [outputMillions, setOutputMillions] = useState<number>(2);
 
-  const selectedModel = MODELS_DATA.find((m) => m.id === selectedModelId) || MODELS_DATA[0];
+  const selectedModel = models.find((m) => m.id === selectedModelId) ?? models[0];
+  if (!selectedModel) return null;
 
-  const officialCost = Math.round(tokensMillions * selectedModel.officialRatePerMillion);
-  const morphicCost = Math.round(tokensMillions * selectedModel.morphicRatePerMillion);
-  const savings = officialCost - morphicCost;
-  const savingsPercent = Math.round((savings / officialCost) * 100);
+  // 1 credit = 1 base token; a model's price is credits per 1M tokens.
+  const credits = inputMillions * selectedModel.inputCreditsPer1m + outputMillions * selectedModel.outputCreditsPer1m;
+  const packIdr = (credits / 1_000_000) * IDR_PER_1M_BASE_TOKENS;
+  const balanceIdr = credits / BALANCE_CREDITS_PER_IDR;
 
-  const formatRupiah = (val: number) => {
-    return new Intl.NumberFormat(locale === 'en' ? 'en-US' : 'id-ID', {
-      style: 'currency',
-      currency: 'IDR',
-      maximumFractionDigits: 0,
-    }).format(val);
-  };
+  const money = (idr: number) =>
+    en
+      ? new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: idr < IDR_PER_USD ? 4 : 2 }).format(idr / IDR_PER_USD)
+      : new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 }).format(Math.round(idr));
+  const millions = (n: number) => (en ? `${n}M` : `${n} juta`);
+  const billing = '/dashboard/billing';
+
+  const slider = (
+    id: string,
+    label: string,
+    value: number,
+    set: (v: number) => void,
+  ) => (
+    <div className="space-y-3">
+      <div className="flex items-center justify-between">
+        <label htmlFor={id} className="text-sm font-semibold text-neutral-800">
+          {label}
+        </label>
+        <span className="font-mono text-sm sm:text-base font-extrabold text-neutral-950 bg-neutral-100 px-3 py-1 rounded-xl tabular-nums">
+          {millions(value)} {en ? 'tokens' : 'token'}
+        </span>
+      </div>
+      <input
+        type="range"
+        id={id}
+        min={0}
+        max={100}
+        step={0.5}
+        value={value}
+        onChange={(e) => set(parseFloat(e.target.value))}
+        className="w-full h-2.5 bg-neutral-200/80 rounded-full appearance-none cursor-pointer accent-neutral-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950"
+      />
+      <div className="flex flex-wrap items-center gap-2">
+        {PRESETS.map((preset) => (
+          <button
+            key={preset}
+            type="button"
+            onClick={() => set(preset)}
+            aria-pressed={value === preset}
+            className={`px-3 py-1.5 rounded-full text-xs font-mono font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950 ${
+              value === preset ? 'bg-neutral-950 text-white' : 'bg-neutral-100 text-neutral-600 hover:bg-neutral-200 hover:text-neutral-950'
+            }`}
+          >
+            {millions(preset)}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
 
   return (
     <section className="relative z-10 py-20 lg:py-28 px-4 sm:px-6 lg:px-8 bg-[#fafafa] border-t border-neutral-200/80">
       <div className="max-w-5xl mx-auto">
-        {/* Section Header */}
         <motion.div
           initial={{ opacity: 0, y: 16 }}
           whileInView={{ opacity: 1, y: 0 }}
@@ -122,19 +109,18 @@ export default function PricingCalculator() {
           className="text-center max-w-3xl mx-auto mb-12 sm:mb-16"
         >
           <p suppressHydrationWarning className="mb-3 text-sm font-medium text-neutral-500">
-            {en ? 'Interactive Cost Calculator' : 'Kalkulator Simulasi Penghematan'}
+            {en ? 'Cost calculator' : 'Kalkulator biaya'}
           </p>
-          <h2 className="text-3xl sm:text-4xl lg:text-5xl font-heading font-extrabold tracking-tight text-neutral-950 text-balance">
-            {en ? 'Calculate Your Monthly Token Savings' : 'Bandingkan Biaya Token Morphic vs Provider Resmi'}
+          <h2 suppressHydrationWarning className="text-3xl sm:text-4xl lg:text-5xl font-heading font-extrabold tracking-tight text-neutral-950 text-balance">
+            {en ? 'Estimate your monthly cost' : 'Hitung biaya bulanan Anda'}
           </h2>
-          <p className="mt-4 text-neutral-600 font-body text-base sm:text-lg leading-relaxed max-w-2xl mx-auto text-balance">
+          <p suppressHydrationWarning className="mt-4 text-neutral-600 font-body text-base sm:text-lg leading-relaxed max-w-2xl mx-auto text-balance">
             {en
-              ? 'See in real-time how much you save by switching to Morphic unified QRIS gateway without foreign credit card surcharges.'
-              : 'Simulasikan kebutuhan token bulanan Anda. Bebas biaya konversi valas, tanpa deposit minimum kartu kredit USD, dan hemat hingga 70%.'}
+              ? 'Pick a model and how many tokens you send and get back. Prices are the ones the gateway bills today.'
+              : 'Pilih model dan jumlah token yang dikirim dan diterima. Harga diambil dari tarif gateway saat ini.'}
           </p>
         </motion.div>
 
-        {/* Bento Console: 2 Columns */}
         <motion.div
           initial={{ opacity: 0, y: 20 }}
           whileInView={{ opacity: 1, y: 0 }}
@@ -142,202 +128,81 @@ export default function PricingCalculator() {
           transition={{ duration: 0.6, delay: 0.08, ease: EASE }}
           className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-stretch"
         >
-          {/* Left Panel: Inputs & Configuration */}
-          <div className="lg:col-span-7 rounded-[26px] border border-neutral-200/90 bg-white p-6 sm:p-8 shadow-xs flex flex-col justify-between space-y-8">
-            {/* 1. Model Selector */}
-            <div className="space-y-3.5">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-mono font-bold uppercase tracking-wider text-neutral-500">
-                  {en ? '1. Select AI Model' : '1. Pilih Model AI'}
-                </span>
-                <span className="font-mono text-[11px] text-neutral-400">OpenAI Compatible</span>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {MODELS_DATA.map((model) => {
-                  const isSelected = selectedModelId === model.id;
-                  return (
-                    <button
-                      key={model.id}
-                      type="button"
-                      onClick={() => setSelectedModelId(model.id)}
-                      aria-pressed={isSelected}
-                      className={`group relative flex items-center gap-3 rounded-2xl p-3 text-left transition-all duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950 focus-visible:ring-offset-2 ${
-                        isSelected
-                          ? 'border border-neutral-950 bg-neutral-950 text-white shadow-xs'
-                          : 'border border-neutral-200 bg-neutral-50/50 text-neutral-900 hover:border-neutral-300 hover:bg-neutral-100/70'
-                      }`}
-                    >
-                      <div
-                        className={`relative h-9 w-9 shrink-0 rounded-xl grid place-items-center transition-colors ${
-                          isSelected ? 'bg-white/10' : 'bg-white border border-neutral-200/80 shadow-2xs'
-                        }`}
-                      >
-                        <Image
-                          src={model.logo}
-                          alt={model.provider}
-                          width={20}
-                          height={20}
-                          unoptimized
-                          className="h-5 w-5 object-contain"
-                        />
-                      </div>
-
-                      <div className="min-w-0 flex-1 pr-1">
-                        <div
-                          className={`text-sm font-semibold truncate leading-snug ${
-                            isSelected ? 'text-white' : 'text-neutral-950'
-                          }`}
-                        >
-                          {model.name}
-                        </div>
-                        <div
-                          className={`text-[11px] font-mono truncate ${
-                            isSelected ? 'text-neutral-400' : 'text-neutral-500'
-                          }`}
-                        >
-                          {model.provider}
-                        </div>
-                      </div>
-
-                      {isSelected && (
-                        <span className="grid h-5 w-5 place-items-center rounded-full bg-white text-neutral-950 shrink-0">
-                          <Check className="h-3 w-3 stroke-[3]" />
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
+          <div className="lg:col-span-7 rounded-[26px] border border-neutral-200/90 bg-white p-6 sm:p-8 shadow-xs flex flex-col space-y-8">
+            <div className="space-y-3">
+              <label htmlFor="calc-model" className="text-sm font-semibold text-neutral-800">
+                Model
+              </label>
+              <select
+                id="calc-model"
+                value={selectedModel.id}
+                onChange={(e) => setSelectedModelId(e.target.value)}
+                className="w-full min-h-11 rounded-xl border border-neutral-300 bg-white px-3 text-sm font-semibold text-neutral-950 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950"
+              >
+                {models.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.maker}: {m.name}
+                  </option>
+                ))}
+              </select>
+              <p className="text-xs text-neutral-600 tabular-nums">
+                {fmtMultiplier(selectedModel.inputCreditsPer1m, en)} · {fmtIdrPer1m(selectedModel.inputCreditsPer1m)} input
+                {' · '}
+                {fmtMultiplier(selectedModel.outputCreditsPer1m, en)} · {fmtIdrPer1m(selectedModel.outputCreditsPer1m)} output
+              </p>
             </div>
 
-            {/* 2. Token Volume Slider & Presets */}
-            <div className="space-y-4 pt-2 border-t border-neutral-100">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-mono font-bold uppercase tracking-wider text-neutral-500">
-                  {en ? '2. Monthly Token Usage' : '2. Estimasi Token / Bulan'}
-                </span>
-                <span className="font-mono text-sm sm:text-base font-extrabold text-neutral-950 bg-neutral-100 px-3 py-1 rounded-xl tabular-nums">
-                  {en ? `${tokensMillions}M Tokens` : `${tokensMillions} Juta Token`}
-                </span>
-              </div>
-
-              {/* Slider Input with Custom Track */}
-              <div className="relative py-2">
-                <input
-                  type="range"
-                  id="monthly-token-slider"
-                  aria-label={en ? 'Monthly token usage estimation in millions' : 'Estimasi penggunaan token bulanan'}
-                  min={0.5}
-                  max={100}
-                  step={0.5}
-                  value={tokensMillions}
-                  onChange={(e) => setTokensMillions(parseFloat(e.target.value))}
-                  className="w-full h-2.5 bg-neutral-200/80 rounded-full appearance-none cursor-pointer accent-neutral-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950"
-                />
-              </div>
-
-              {/* Quick Presets */}
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                <span className="text-[11px] font-mono text-neutral-400 mr-0.5">Preset:</span>
-                {PRESETS.map((preset) => {
-                  const isActive = tokensMillions === preset.value;
-                  return (
-                    <button
-                      key={preset.label}
-                      type="button"
-                      onClick={() => setTokensMillions(preset.value)}
-                      className={`px-3 py-1.5 rounded-full text-xs font-mono font-semibold transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950 ${
-                        isActive
-                          ? 'bg-neutral-950 text-white shadow-xs'
-                          : 'bg-neutral-100 text-neutral-600 hover:bg-neutral-200 hover:text-neutral-950'
-                      }`}
-                    >
-                      {en ? preset.labelEn : preset.label}
-                    </button>
-                  );
-                })}
-              </div>
+            <div className="pt-6 border-t border-neutral-100">
+              {slider('calc-input', en ? 'Input tokens / month' : 'Token input / bulan', inputMillions, setInputMillions)}
+            </div>
+            <div className="pt-6 border-t border-neutral-100">
+              {slider('calc-output', en ? 'Output tokens / month' : 'Token output / bulan', outputMillions, setOutputMillions)}
             </div>
           </div>
 
-          {/* Right Panel: The Morphic Ledger Card */}
           <div className="lg:col-span-5 rounded-[26px] border border-white/10 bg-[#0a0a0a] p-6 sm:p-8 text-white relative overflow-hidden flex flex-col justify-between shadow-[0_24px_60px_-20px_rgba(10,10,10,0.55)]">
-            {/* Ambient Radial Glare */}
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0"
-              style={{
-                background: 'radial-gradient(ellipse 70% 60% at 0% 0%, rgba(255,255,255,0.12), transparent 70%)',
-              }}
-            />
-
-            {/* Header: Brand & Savings Badge */}
-            <div className="relative flex items-center justify-between pb-6 border-b border-white/10">
-              <div className="flex items-center gap-2.5">
-                <span className="relative h-7 w-7 overflow-hidden rounded-lg">
-                  <Image src="/morphic-symbol.jpg" alt="" fill sizes="28px" className="object-cover scale-[1.9]" />
-                </span>
-                <span className="font-mono text-xs tracking-wider uppercase text-neutral-300">SAVINGS LEDGER</span>
-              </div>
-              <span className="inline-flex items-center gap-1 rounded-full bg-white/10 px-3 py-1 font-mono text-xs font-bold text-white border border-white/15 tabular-nums">
-                <Sparkles className="w-3 h-3 text-neutral-300" />
-                {en ? `Save ${savingsPercent}%` : `Hemat ${savingsPercent}%`}
+            <div className="relative flex items-center gap-2.5 pb-6 border-b border-white/10">
+              <span className="relative h-7 w-7 overflow-hidden rounded-lg">
+                <Image src="/morphic-symbol.jpg" alt="" fill sizes="28px" className="object-cover scale-[1.9]" />
               </span>
+              <span className="truncate text-sm font-semibold text-neutral-200">{selectedModel.name}</span>
             </div>
 
-            {/* Hero Metric: Big Rolling Savings */}
-            <div className="relative py-6 my-auto">
-              <div className="font-mono text-[11px] uppercase tracking-[0.14em] text-neutral-400 mb-2">
-                {en ? 'Estimated Monthly Savings' : 'Estimasi Penghematan Bulanan'}
+            <div className="relative py-6 my-auto" aria-live="polite">
+              <div className="text-xs text-neutral-400 mb-2">
+                {en ? 'Monthly cost with token packs' : 'Biaya bulanan dengan token pack'}
               </div>
               <div className="font-mono text-4xl sm:text-5xl font-extrabold tracking-tight text-white tabular-nums">
-                <RollingNumber value={savings} locale={locale} />
+                <RollingNumber key={locale} value={packIdr} format={money} />
               </div>
-              <div className="mt-2 text-xs text-neutral-400">
-                {en ? 'Net savings retained in Rupiah' : 'Selisih dana yang Anda hemat per bulan'}
-              </div>
-            </div>
-
-            {/* Architectural Itemized Ledger Breakdown */}
-            <div className="relative space-y-3 pt-6 border-t border-white/10 text-xs">
-              {/* Row 1: Direct USD Provider */}
-              <div className="flex items-center justify-between text-neutral-400">
-                <div className="flex flex-col">
-                  <span>{en ? 'Direct Official Provider' : 'Provider Resmi (USD)'}</span>
-                  <span className="text-[10px] text-neutral-500 font-mono">
-                    {en ? 'USD rate + ~3% bank FX surcharge' : 'Kurs valas + fee kartu kredit ~3%'}
-                  </span>
-                </div>
-                <div className="font-mono text-sm line-through text-neutral-500 tabular-nums">
-                  {formatRupiah(officialCost)}
-                </div>
-              </div>
-
-              {/* Row 2: Morphic QRIS Gateway */}
-              <div className="flex items-center justify-between text-white font-medium">
-                <div className="flex flex-col">
-                  <span className="flex items-center gap-1.5">
-                    <span className="h-1.5 w-1.5 rounded-full bg-white" />
-                    <span>Morphic AI Gateway</span>
-                  </span>
-                  <span className="text-[10px] text-neutral-400 font-mono pl-3">
-                    {en ? 'Direct QRIS · 0% FX fees' : 'QRIS instan · Tanpa kartu kredit'}
-                  </span>
-                </div>
-                <div className="font-mono text-base font-bold text-white tabular-nums">
-                  {formatRupiah(morphicCost)}
-                </div>
+              <div className="mt-2 text-xs text-neutral-400 tabular-nums">
+                {fmtCompact(Math.ceil(credits), en)} {en ? 'credits' : 'kredit'}
               </div>
             </div>
 
-            {/* Bottom CTA */}
+            <dl className="relative space-y-3 pt-6 border-t border-white/10 text-xs">
+              <div className="flex items-center justify-between gap-4 text-white font-medium">
+                <dt>
+                  Token pack
+                  <span className="block text-[11px] font-normal text-neutral-400">{money(IDR_PER_1M_BASE_TOKENS)} {en ? 'per 1M credits' : 'per 1 juta kredit'}</span>
+                </dt>
+                <dd className="font-mono text-sm font-bold tabular-nums">{money(packIdr)}</dd>
+              </div>
+              <div className="flex items-center justify-between gap-4 text-neutral-300">
+                <dt>
+                  {en ? 'Balance top-up' : 'Isi saldo'}
+                  <span className="block text-[11px] text-neutral-400">{money(1_000_000 / BALANCE_CREDITS_PER_IDR)} {en ? 'per 1M credits, never expires' : 'per 1 juta kredit, tidak hangus'}</span>
+                </dt>
+                <dd className="font-mono text-sm tabular-nums">{money(balanceIdr)}</dd>
+              </div>
+            </dl>
+
             <div className="relative pt-6 mt-6 border-t border-white/10">
               <Link
-                href="/login"
-                className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-white py-3 px-5 text-sm font-semibold text-neutral-950 transition-all duration-200 hover:bg-neutral-200 active:scale-[0.98] shadow-sm group"
+                href={isLoggedIn ? billing : loginUrl(billing)}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-white py-3 px-5 text-sm font-semibold text-neutral-950 transition-colors duration-200 hover:bg-neutral-200 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-neutral-950"
               >
-                <span>{en ? 'Start Free with QRIS' : 'Mulai Top-up QRIS'}</span>
+                <span>{en ? 'See plans' : 'Lihat paket'}</span>
                 <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
               </Link>
             </div>
