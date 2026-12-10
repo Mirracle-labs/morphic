@@ -329,7 +329,7 @@ export default function PricingPlans({ packages, isLoggedIn = false, showPricing
 
   if (!plan) {
     return (
-      <section id="pricing" className="relative z-10 bg-[#fafafa] px-4 pt-28 pb-20 sm:px-6 sm:pt-36">
+      <section ref={sectionRef} id="pricing" className="relative z-10 bg-[#fafafa] px-4 pt-28 pb-20 sm:px-6 sm:pt-36">
         <p suppressHydrationWarning className="mx-auto max-w-xl text-center text-neutral-600">
           {t.pricing.empty}
         </p>
