@@ -474,7 +474,9 @@ function getPoolDb(): NeonDatabase<typeof schema> {
   const pool = new Pool({
     connectionString: getConnectionString(),
     max: 5, // Free tier friendly pool limit
-    idleTimeoutMillis: 10_000, // Close idle sockets after 10s
+    // Agent clients pause well over 10 s between calls; reopening the WebSocket + TLS to Neon costs
+    // about a second per request from Asia. 60 s keeps an active session warm and still lets compute suspend.
+    idleTimeoutMillis: Number(process.env.DB_POOL_IDLE_MS) || 60_000,
     connectionTimeoutMillis: 10_000, // Timeout connection attempts after 10s
   });
 
