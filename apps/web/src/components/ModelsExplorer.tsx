@@ -10,7 +10,7 @@ import type { CatalogModel } from '@/lib/model-catalog';
 
 const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 2 });
 
-// Minimum-context steps for the slider; index 0 means "any".
+// Minimum-context options; 0 means "any". Only steps some model reaches are shown.
 const CONTEXT_STEPS = [0, 8_000, 32_000, 128_000, 256_000, 1_000_000];
 const PAGE = 30;
 
@@ -50,6 +50,7 @@ function CheckList({
   onToggle,
   logoOf,
   labelOf = (v) => v,
+  countOf,
   moreLabel,
 }: {
   items: string[];
@@ -57,6 +58,7 @@ function CheckList({
   onToggle: (v: string) => void;
   logoOf?: (item: string) => React.ReactNode;
   labelOf?: (item: string) => string;
+  countOf: (item: string) => number;
   moreLabel: [string, string];
 }) {
   const [showAll, setShowAll] = useState(false);
@@ -71,8 +73,9 @@ function CheckList({
             onChange={() => onToggle(item)}
             className="h-4 w-4 rounded border-neutral-300 accent-neutral-950"
           />
-          {logoOf?.(item)}
-          {labelOf(item)}
+          {logoOf && <span aria-hidden="true" className="inline-flex">{logoOf(item)}</span>}
+          <span className="flex-1">{labelOf(item)}</span>
+          <span className="text-xs tabular-nums text-neutral-500">{countOf(item)}</span>
         </label>
       ))}
       {items.length > 5 && (
@@ -223,8 +226,7 @@ function byFrequency(models: CatalogModel[], pick: (m: CatalogModel) => string[]
 export default function ModelsExplorer({ models }: { models: CatalogModel[] }) {
   const { t, locale } = useTranslation();
   const en = locale === 'en';
-  const [tab, setTab] = useState('all');
-  const [ctxStep, setCtxStep] = useState(0);
+  const [ctxStep, setCtxStep] = useState(0); // minimum context in tokens
   const [inputs, setInputs] = useState<Set<string>>(new Set());
   const [makers, setMakers] = useState<Set<string>>(new Set());
   const [shown, setShown] = useState(PAGE);
@@ -236,23 +238,29 @@ export default function ModelsExplorer({ models }: { models: CatalogModel[] }) {
     setShown(PAGE);
   };
 
-  const outputList = useMemo(() => byFrequency(models, (m) => m.output), [models]);
-  const inputList = useMemo(() => byFrequency(models, (m) => m.input), [models]);
+  // Every model takes text, so only the extra input kinds are worth filtering on.
+  const inputList = useMemo(() => byFrequency(models, (m) => m.input).filter((i) => i !== 'text'), [models]);
+  // Only steps that split the list: some model reaches it and some does not. 0 ("any") always stays.
+  const ctxSteps = useMemo(
+    () => CONTEXT_STEPS.filter((st) => st === 0 || (models.some((m) => (m.contextLength ?? 0) >= st) && models.some((m) => (m.contextLength ?? 0) < st))),
+    [models],
+  );
   const makerList = useMemo(() => byFrequency(models, (m) => [m.maker]), [models]);
   const makerLogo = useMemo(() => new Map(models.map((m) => [m.maker, m.makerLogo])), [models]);
 
-  const matches = (m: CatalogModel, skipTab = false) =>
-    (skipTab || tab === 'all' || m.output.includes(tab)) &&
-    (m.contextLength ?? 0) >= CONTEXT_STEPS[ctxStep]! &&
-    (!inputs.size || [...inputs].every((i) => m.input.includes(i))) &&
-    (!makers.size || makers.has(m.maker));
+  // `skip` leaves one filter out, so each option's count says how many models picking it would show.
+  const matches = (m: CatalogModel, skip?: 'ctx' | 'input' | 'maker') =>
+    (skip === 'ctx' || (m.contextLength ?? 0) >= ctxStep) &&
+    (skip === 'input' || !inputs.size || [...inputs].every((i) => m.input.includes(i))) &&
+    (skip === 'maker' || !makers.size || makers.has(m.maker));
+  const countWith = (skip: 'ctx' | 'input' | 'maker', test: (m: CatalogModel) => boolean) =>
+    models.filter((m) => matches(m, skip) && test(m)).length;
 
   // Busiest first.
   const filtered = models.filter((m) => matches(m)).sort((a, b) => b.tokens7d - a.tokens7d);
-  const tabCount = (id: string) => models.filter((m) => matches(m, true) && (id === 'all' || m.output.includes(id))).length;
+  const filtering = ctxStep > 0 || inputs.size > 0 || makers.size > 0;
 
   const reset = () => {
-    setTab('all');
     setCtxStep(0);
     setInputs(new Set());
     setMakers(new Set());
@@ -260,39 +268,57 @@ export default function ModelsExplorer({ models }: { models: CatalogModel[] }) {
   };
 
   const more: [string, string] = en ? ['Show more', 'Show less'] : ['Lihat semua', 'Sembunyikan'];
+  const chip = (on: boolean) =>
+    `min-h-8 rounded-full border px-3 text-xs font-semibold tabular-nums transition-colors cursor-pointer ${focusRing} ${
+      on ? 'border-neutral-950 bg-neutral-950 text-white' : 'border-neutral-300 bg-white text-neutral-800 hover:border-neutral-950'
+    }`;
   const filters = (
     <>
-      <FilterGroup title={en ? 'Input Modalities' : 'Modalitas Input'}>
-        <CheckList items={inputList} selected={inputs} onToggle={toggle(inputs, setInputs)} labelOf={(v) => modalityLabel(v, en)} moreLabel={more} />
-      </FilterGroup>
-      <FilterGroup title={en ? 'Context Length' : 'Panjang Konteks'}>
-        <input
-          type="range"
-          min={0}
-          max={CONTEXT_STEPS.length - 1}
-          step={1}
-          value={ctxStep}
-          onChange={(e) => {
-            setCtxStep(Number(e.target.value));
-            setShown(PAGE);
-          }}
-          aria-label={en ? 'Minimum context length' : 'Konteks minimum'}
-          aria-valuetext={ctxStep ? `≥ ${compact.format(CONTEXT_STEPS[ctxStep]!)}` : en ? 'Any' : 'Semua'}
-          className="w-full accent-neutral-950"
-        />
-        <div className="mt-1 flex justify-between text-xs text-neutral-700">
-          <span>{en ? 'Any' : 'Semua'}</span>
-          <span className="font-medium text-neutral-950">{ctxStep ? `≥ ${compact.format(CONTEXT_STEPS[ctxStep]!)}` : ''}</span>
-          <span>1M</span>
-        </div>
-      </FilterGroup>
+      {inputList.length > 0 && (
+        <FilterGroup title={en ? 'Also accepts' : 'Selain teks, menerima'}>
+          <CheckList
+            items={inputList}
+            selected={inputs}
+            onToggle={toggle(inputs, setInputs)}
+            labelOf={(v) => modalityLabel(v, en)}
+            countOf={(v) => countWith('input', (m) => m.input.includes(v))}
+            moreLabel={more}
+          />
+        </FilterGroup>
+      )}
+      {ctxSteps.length > 1 && (
+        <FilterGroup title={en ? 'Minimum context' : 'Konteks minimum'}>
+          <div role="group" aria-label={en ? 'Minimum context length' : 'Panjang konteks minimum'} className="flex flex-wrap gap-2">
+            {ctxSteps.map((st) => (
+              <button
+                key={st}
+                type="button"
+                aria-pressed={ctxStep === st}
+                onClick={() => {
+                  setCtxStep(st);
+                  setShown(PAGE);
+                }}
+                className={chip(ctxStep === st)}
+              >
+                {st ? `≥ ${compact.format(st)}` : en ? 'Any' : 'Semua'}{' '}
+                <span className="font-normal opacity-70">{countWith('ctx', (m) => (m.contextLength ?? 0) >= st)}</span>
+              </button>
+            ))}
+          </div>
+        </FilterGroup>
+      )}
       <FilterGroup title="Maker">
-        <CheckList items={makerList} selected={makers} onToggle={toggle(makers, setMakers)} logoOf={(mk) => <Logo src={makerLogo.get(mk) ?? null} name={mk} className="h-4 w-4" />} moreLabel={more} />
+        <CheckList
+          items={makerList}
+          selected={makers}
+          onToggle={toggle(makers, setMakers)}
+          logoOf={(mk) => <Logo src={makerLogo.get(mk) ?? null} name={mk} className="h-4 w-4" />}
+          countOf={(mk) => countWith('maker', (m) => m.maker === mk)}
+          moreLabel={more}
+        />
       </FilterGroup>
     </>
   );
-
-  const tabs: [string, string][] = [['all', en ? 'All' : 'Semua'], ...outputList.map((o) => [o, modalityLabel(o, en)] as [string, string])];
 
   return (
     <section className="w-full bg-[#fafafa] px-4 sm:px-6 pt-28 pb-20 sm:pt-36 sm:pb-24">
@@ -318,28 +344,18 @@ export default function ModelsExplorer({ models }: { models: CatalogModel[] }) {
           </aside>
 
           <div className="min-w-0">
-            <div role="group" aria-label={en ? 'Output type' : 'Tipe output'} className="flex gap-1 overflow-x-auto border-b border-neutral-300 px-3 sm:px-4">
-              {tabs.map(([id, label]) => (
-                <button
-                  key={id}
-                  type="button"
-                  aria-pressed={tab === id}
-                  onClick={() => {
-                    setTab(id);
-                    setShown(PAGE);
-                  }}
-                  className={`-mb-px shrink-0 border-b-2 px-3 py-3.5 text-sm font-semibold transition-colors cursor-pointer ${focusRing} ${
-                    tab === id ? 'border-neutral-950 text-neutral-950' : 'border-transparent text-neutral-600 hover:text-neutral-950'
-                  }`}
-                >
-                  {label} <span className={`ml-1 tabular-nums ${tab === id ? 'text-neutral-700' : 'text-neutral-500'}`}>{tabCount(id)}</span>
+            <div className="flex min-h-12 items-center justify-between gap-3 border-b border-neutral-300 px-5 py-2 sm:px-6">
+              <p className="text-sm text-neutral-700" aria-live="polite">
+                {filtering
+                  ? en ? `${filtered.length} of ${models.length} models match` : `${filtered.length} dari ${models.length} model cocok`
+                  : en ? `${models.length} models, busiest first` : `${models.length} model, paling ramai di atas`}
+              </p>
+              {filtering && (
+                <button type="button" onClick={reset} className={`min-h-8 rounded px-2 text-sm font-semibold text-neutral-950 underline-offset-2 hover:underline cursor-pointer ${focusRing}`}>
+                  {en ? 'Clear filters' : 'Hapus filter'}
                 </button>
-              ))}
+              )}
             </div>
-
-            <p className="border-b border-neutral-200 px-5 py-3 text-sm text-neutral-700 sm:px-6" aria-live="polite">
-              {en ? `${filtered.length} of ${models.length} models` : `${filtered.length} dari ${models.length} model`}
-            </p>
 
             {models.length === 0 ? (
               <div className="px-6 py-16 text-center text-sm text-neutral-700">
