@@ -502,10 +502,26 @@ export async function deleteModelPoolEntry(formData: FormData) {
   invalidateCatalog();
 }
 
+/** Stored keys of a provider, decrypted. An env reference holds no stored keys. */
+async function storedProviderKeys(providerId: string): Promise<string[]> {
+  const { resolveProviderCredentials } = await import('@morphic/shared/provider-crypto');
+  const [row] = await db
+    .select({ encrypted: s.providers.encryptedCredentials })
+    .from(s.providers)
+    .where(eq(s.providers.id, providerId))
+    .limit(1);
+  return row?.encrypted ? resolveProviderCredentials(row.encrypted, null) : [];
+}
+
+/**
+ * Create or update a provider. `credential` holds new API keys, one per line; they are added to the
+ * keys already stored (remove one with removeProviderKey), so editing never drops a key by accident.
+ */
 export async function saveProvider(formData: FormData) {
   const admin = await requireAdminPerm('catalog:write');
+  const { encryptProviderKeys, parseProviderKeys } = await import('@morphic/shared/provider-crypto');
   const id = String(formData.get('id') || '');
-  const credential = String(formData.get('credential') || '').trim();
+  const newKeys = parseProviderKeys(String(formData.get('credential') || ''));
   const values = {
     name: String(formData.get('name')).trim().toLowerCase(),
     baseUrl: String(formData.get('baseUrl')).trim(),
@@ -516,45 +532,42 @@ export async function saveProvider(formData: FormData) {
     throw new Error('Name and Base URL are required');
   }
 
-  if (id) {
+  // If id is not specified, an existing provider with the same name is updated instead of duplicated.
+  const targetId =
+    id ||
+    (await db.select({ id: s.providers.id }).from(s.providers).where(eq(s.providers.name, values.name)).limit(1))[0]?.id;
+
+  if (targetId) {
     const update: Record<string, unknown> = { ...values };
-    if (credential) {
-      const { encrypt } = await import('@morphic/shared/provider-crypto');
-      update.encryptedCredentials = encrypt(credential);
+    if (newKeys.length) {
+      update.encryptedCredentials = encryptProviderKeys([...(await storedProviderKeys(targetId)), ...newKeys]);
       update.credentialReference = null;
     }
-    await db.update(s.providers).set(update).where(eq(s.providers.id, id));
-    await audit(admin.id, 'update', 'provider', id, { ...values, credentialSet: Boolean(credential) });
+    await db.update(s.providers).set(update).where(eq(s.providers.id, targetId));
+    await audit(admin.id, 'update', 'provider', targetId, { ...values, keysAdded: newKeys.length });
   } else {
-    // If id is not specified, check if provider name already exists to prevent duplicate key error
-    const [existing] = await db
-      .select({ id: s.providers.id })
-      .from(s.providers)
-      .where(eq(s.providers.name, values.name))
-      .limit(1);
-
-    if (existing) {
-      const update: Record<string, unknown> = { ...values };
-      if (credential) {
-        const { encrypt } = await import('@morphic/shared/provider-crypto');
-        update.encryptedCredentials = encrypt(credential);
-        update.credentialReference = null;
-      }
-      await db.update(s.providers).set(update).where(eq(s.providers.id, existing.id));
-      await audit(admin.id, 'update', 'provider', existing.id, { ...values, credentialSet: Boolean(credential) });
-    } else {
-      let encryptedCredentials: string | null = null;
-      if (credential) {
-        const { encrypt } = await import('@morphic/shared/provider-crypto');
-        encryptedCredentials = encrypt(credential);
-      }
-      const [p] = await db
-        .insert(s.providers)
-        .values({ ...values, encryptedCredentials })
-        .returning();
-      await audit(admin.id, 'create', 'provider', p!.id, { ...values, credentialSet: Boolean(credential) });
-    }
+    const [p] = await db
+      .insert(s.providers)
+      .values({ ...values, encryptedCredentials: encryptProviderKeys(newKeys) })
+      .returning();
+    await audit(admin.id, 'create', 'provider', p!.id, { ...values, keysAdded: newKeys.length });
   }
+  revalidatePath('/admin/providers');
+  invalidateCatalog();
+}
+
+/** Remove one stored key, named by its id (providerKeyId) rather than its position. */
+export async function removeProviderKey(formData: FormData) {
+  const admin = await requireAdminPerm('catalog:write');
+  const { encryptProviderKeys, providerKeyId } = await import('@morphic/shared/provider-crypto');
+  const id = String(formData.get('id') || '');
+  const keyId = String(formData.get('keyId') || '');
+  if (!id || !keyId) throw new Error('Invalid key');
+  const keys = await storedProviderKeys(id);
+  const rest = keys.filter((key) => providerKeyId(key) !== keyId);
+  if (rest.length === keys.length) throw new Error('Key not found; reload the page');
+  await db.update(s.providers).set({ encryptedCredentials: encryptProviderKeys(rest) }).where(eq(s.providers.id, id));
+  await audit(admin.id, 'update', 'provider', id, { keyRemoved: keyId, keysLeft: rest.length });
   revalidatePath('/admin/providers');
   invalidateCatalog();
 }

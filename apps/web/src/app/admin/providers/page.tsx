@@ -3,19 +3,19 @@ import { requireAdmin } from '@/lib/actions';
 import { getServerTranslation } from '@/lib/i18n/server';
 import { sql, gte } from 'drizzle-orm';
 import { Server } from 'lucide-react';
-import { Suspense } from 'react';
-import { fetchAllProviderCatalogs } from '@/lib/admin-actions';
 import { memo } from '@/lib/memo';
 import { LIVE_TTL_MS } from '@/lib/refresh';
 import { ProvidersClient, type ProviderRow, type ProviderStat } from './providers-client';
-import { ProviderCatalog, ProviderCatalogSkeleton } from './provider-catalog';
+import { maskProviderKey, providerKeyId, resolveProviderCredentials } from '@morphic/shared/provider-crypto';
 
-// Streams in after the providers table, so slow upstreams don't block the page.
-async function CatalogSection() {
-  const catalogs = await fetchAllProviderCatalogs();
-  // New key whenever the server refetched (e.g. after a provider edit), so client state resets.
-  const key = Object.entries(catalogs).map(([n, r]) => n + r.fetchedAt).join();
-  return <ProviderCatalog key={key} initial={catalogs} />;
+/** Masked stored keys, so the admin can tell them apart and remove one. Full keys never leave the server. */
+function keyHints(encrypted: string | null): { id: string; hint: string }[] {
+  if (!encrypted) return [];
+  try {
+    return resolveProviderCredentials(encrypted, null).map((key) => ({ id: providerKeyId(key), hint: maskProviderKey(key) }));
+  } catch {
+    return [{ id: '', hint: '(tidak bisa didekripsi)' }];
+  }
 }
 
 export const dynamic = 'force-dynamic';
@@ -32,7 +32,7 @@ export default async function AdminProviders() {
         id: s.providers.id,
         name: s.providers.name,
         baseUrl: s.providers.baseUrl,
-        hasEncryptedCredential: sql<boolean>`${s.providers.encryptedCredentials} is not null`,
+        encryptedCredentials: s.providers.encryptedCredentials,
         credentialReference: s.providers.credentialReference,
         status: s.providers.status,
       })
@@ -62,7 +62,8 @@ export default async function AdminProviders() {
     id: p.id,
     name: p.name,
     baseUrl: p.baseUrl,
-    hasEncryptedCredential: Boolean(p.hasEncryptedCredential),
+    hasEncryptedCredential: Boolean(p.encryptedCredentials),
+    keyHints: keyHints(p.encryptedCredentials),
     credentialReference: p.credentialReference,
     status: p.status as 'active' | 'disabled',
   }));
@@ -87,10 +88,6 @@ export default async function AdminProviders() {
       </div>
 
       <ProvidersClient initialProviders={formattedProviders} stats={stats} />
-
-      <Suspense fallback={<ProviderCatalogSkeleton />}>
-        <CatalogSection />
-      </Suspense>
     </div>
   );
 }

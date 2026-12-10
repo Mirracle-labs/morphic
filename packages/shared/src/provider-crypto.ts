@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 
 const ALGO = 'aes-256-gcm';
 
@@ -33,11 +33,44 @@ export function decrypt(payload: string): string {
   ]).toString('utf8');
 }
 
+/**
+ * A provider can hold several API keys for the same upstream. They are stored as one encrypted blob,
+ * one key per line, so a single-key provider is just a list of one and old rows read unchanged.
+ */
+export function parseProviderKeys(plaintext: string): string[] {
+  return [...new Set(plaintext.split(/\r?\n/).map((k) => k.trim()).filter(Boolean))];
+}
+
+/** Encrypt a key list for `providers.encrypted_credentials`; null when the list is empty. */
+export function encryptProviderKeys(keys: string[]): string | null {
+  const list = parseProviderKeys(keys.join('\n'));
+  return list.length ? encrypt(list.join('\n')) : null;
+}
+
+/** Every key a provider holds: the stored list, else the env reference, else none. */
+export function resolveProviderCredentials(encrypted: string | null, reference: string | null): string[] {
+  if (encrypted) return parseProviderKeys(decrypt(encrypted));
+  if (reference?.startsWith('env:')) {
+    const value = process.env[reference.slice(4)]?.trim();
+    return value ? [value] : [];
+  }
+  return [];
+}
+
+/** The first key, for callers that need just one (catalog fetch, health checks). */
 export function resolveProviderCredential(
   encrypted: string | null,
   reference: string | null,
 ): string | null {
-  if (encrypted) return decrypt(encrypted);
-  if (reference?.startsWith('env:')) return process.env[reference.slice(4)] ?? null;
-  return null;
+  return resolveProviderCredentials(encrypted, reference)[0] ?? null;
+}
+
+/** Stable id for one stored key (a hash prefix), so the admin can remove that exact key. */
+export function providerKeyId(key: string): string {
+  return createHash('sha256').update(key).digest('hex').slice(0, 16);
+}
+
+/** Enough of a key to tell it apart in the admin UI, never enough to use it. */
+export function maskProviderKey(key: string): string {
+  return key.length > 12 ? `${key.slice(0, 3)}…${key.slice(-4)}` : `…${key.slice(-2)}`;
 }

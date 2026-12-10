@@ -1,8 +1,7 @@
 'use client';
 
 import { memo, useDeferredValue, useMemo, useState } from 'react';
-import { RefreshCw, Loader2, Search, AlertTriangle } from 'lucide-react';
-import { fetchAllProviderCatalogs } from '@/lib/admin-actions';
+import { Search } from 'lucide-react';
 import { modelFamily, modelVariants, type CatalogModel, type CatalogResult } from '@/lib/provider-catalog';
 
 type Row = CatalogModel & { provider: string };
@@ -222,99 +221,5 @@ export function CatalogTable({ rows, showProvider }: { rows: Row[]; showProvider
         Hijau = harga termurah di hasil filter. &quot;—&quot; berarti API provider tidak mencantumkan harga.
       </p>
     </div>
-  );
-}
-
-/** Live models and prices across every saved provider, for comparing who is cheapest. */
-export function ProviderCatalog({ initial }: { initial: Record<string, CatalogResult> }) {
-  const [results, setResults] = useState(initial);
-  const [loading, setLoading] = useState(false);
-  const [only, setOnly] = useState<string>('all');
-  const names = Object.keys(results);
-
-  const load = async () => {
-    setLoading(true);
-    try {
-      setResults(await fetchAllProviderCatalogs(true));
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const rows = useMemo(
-    () =>
-      Object.entries(results)
-        .filter(([name]) => only === 'all' || name === only)
-        .flatMap(([provider, r]) => r.models.map((m) => ({ ...m, provider }))),
-    [results, only],
-  );
-  const errors = Object.entries(results).filter(([, r]) => !r.ok);
-  const fetchedAt = Object.values(results).map((r) => r.fetchedAt).sort()[0];
-
-  return (
-    <section className="bg-white rounded-2xl border border-neutral-200/90 shadow-xs p-5 space-y-4">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h2 className="text-base font-heading font-bold text-neutral-950">Model &amp; harga provider</h2>
-          <p className="text-xs text-neutral-500">
-            Diambil dari endpoint <code className="font-mono">/models</code> tiap provider, disimpan 5 menit. Refresh untuk data terbaru.
-            {fetchedAt && ` Dicek ${new Date(fetchedAt).toLocaleTimeString()}.`}
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <select
-            value={only}
-            onChange={(e) => setOnly(e.target.value)}
-            aria-label="Filter provider"
-            className="px-3 py-2 text-xs rounded-xl border border-neutral-200 bg-neutral-50 font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950"
-          >
-            <option value="all">Semua provider</option>
-            {names.map((name) => (
-              <option key={name} value={name}>
-                {name} {results[name]!.ok ? `(${results[name]!.models.length})` : ''}
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            onClick={load}
-            disabled={loading}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-100 text-xs font-semibold disabled:opacity-50 cursor-pointer"
-          >
-            {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
-            <span>Refresh</span>
-          </button>
-        </div>
-      </div>
-
-      {errors.length > 0 && (
-        <ul className="space-y-1 text-[11px] font-mono text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-3">
-          {errors.map(([name, r]) => (
-            <li key={name} className="flex gap-1.5">
-              <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span className="break-all">
-                {name}: {r.error}
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
-
-      <div className={loading ? 'opacity-50 transition-opacity' : undefined} aria-busy={loading}>
-        <CatalogTable rows={rows} showProvider={only === 'all'} />
-      </div>
-    </section>
-  );
-}
-
-export function ProviderCatalogSkeleton() {
-  return (
-    <section className="bg-white rounded-2xl border border-neutral-200/90 shadow-xs p-5 space-y-3 animate-pulse" aria-busy="true">
-      <div className="h-5 bg-neutral-200 rounded w-1/4" />
-      <div className="h-9 bg-neutral-100 rounded-xl" />
-      {[1, 2, 3, 4, 5].map((i) => (
-        <div key={i} className="h-6 bg-neutral-100 rounded" />
-      ))}
-    </section>
   );
 }

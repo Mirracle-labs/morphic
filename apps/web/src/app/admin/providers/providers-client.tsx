@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useTransition } from 'react';
-import { saveProvider, deleteProvider, toggleProviderStatus, fetchProviderCatalog } from '@/lib/admin-actions';
+import { saveProvider, deleteProvider, toggleProviderStatus, fetchProviderCatalog, removeProviderKey } from '@/lib/admin-actions';
 import type { CatalogResult } from '@/lib/provider-catalog';
 import { CatalogTable } from './provider-catalog';
 import { useTranslation } from '@/lib/i18n';
@@ -28,6 +28,8 @@ export interface ProviderRow {
   name: string;
   baseUrl: string;
   hasEncryptedCredential: boolean;
+  /** Stored keys, masked, in stored order, with the id used to remove one. */
+  keyHints: { id: string; hint: string }[];
   credentialReference: string | null;
   status: 'active' | 'disabled';
 }
@@ -85,7 +87,8 @@ export function ProvidersClient({ initialProviders, stats }: ProvidersClientProp
       await fetchProviderCatalog({
         providerId: formData.id || undefined,
         baseUrl: formData.baseUrl,
-        credential: formData.credential,
+        // The preview checks the first new key; with none typed it uses the stored one.
+        credential: formData.credential.split('\n').map((k) => k.trim()).find(Boolean) ?? '',
       }),
     );
     setPreviewing(false);
@@ -173,6 +176,22 @@ export function ProvidersClient({ initialProviders, stats }: ProvidersClientProp
           type: 'error',
           text: err?.message || 'Gagal menyimpan provider.',
         });
+      }
+    });
+  };
+
+  const handleRemoveKey = (provider: ProviderRow, key: { id: string; hint: string }) => {
+    startTransition(async () => {
+      try {
+        const fd = new FormData();
+        fd.set('id', provider.id);
+        fd.set('keyId', key.id);
+        await removeProviderKey(fd);
+        const keyHints = provider.keyHints.filter((k) => k.id !== key.id);
+        setSelectedProvider({ ...provider, keyHints, hasEncryptedCredential: keyHints.length > 0 });
+        setToastMessage({ type: 'success', text: `Key ${key.hint} dihapus.` });
+      } catch (err: any) {
+        setToastMessage({ type: 'error', text: err?.message || 'Gagal menghapus key.' });
       }
     });
   };
@@ -395,7 +414,7 @@ export function ProvidersClient({ initialProviders, stats }: ProvidersClientProp
                     {p.hasEncryptedCredential ? (
                       <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200/60">
                         <Check className="w-3 h-3" />
-                        <span>terenkripsi</span>
+                        <span>{p.keyHints.length} key terenkripsi</span>
                       </span>
                     ) : (
                       p.credentialReference ?? '—'
@@ -563,19 +582,49 @@ export function ProvidersClient({ initialProviders, stats }: ProvidersClientProp
               </div>
 
               <div>
-                <label className="block text-[11px] font-mono font-semibold uppercase tracking-wider text-neutral-600 mb-1">
-                  API Key / Kredensial
+                {modalMode === 'edit' && selectedProvider && selectedProvider.keyHints.length > 0 && (
+                  <div className="mb-3">
+                    <p className="block text-[11px] font-mono font-semibold uppercase tracking-wider text-neutral-600 mb-1">
+                      Key tersimpan ({selectedProvider.keyHints.length})
+                    </p>
+                    <ul className="divide-y divide-neutral-100 rounded-xl border border-neutral-200">
+                      {selectedProvider.keyHints.map((key) => (
+                        <li key={key.id || key.hint} className="flex items-center justify-between gap-2 px-3 py-1.5">
+                          <span className="font-mono text-xs text-neutral-800">{key.hint}</span>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveKey(selectedProvider, key)}
+                            disabled={isPending || !key.id}
+                            aria-label={`Hapus key ${key.hint}`}
+                            className="inline-flex items-center gap-1 min-h-8 px-2 rounded-lg text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            Hapus
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                    <p className="mt-1 text-[11px] text-neutral-500">
+                      Request dibagi rata ke semua key. Kalau satu key gagal, gateway pindah ke key berikutnya.
+                    </p>
+                  </div>
+                )}
+                <label htmlFor="provider-credential" className="block text-[11px] font-mono font-semibold uppercase tracking-wider text-neutral-600 mb-1">
+                  {modalMode === 'edit' ? 'Tambah API key' : 'API key'}
                 </label>
-                <input
+                <textarea
+                  id="provider-credential"
                   name="credential"
-                  type="password"
+                  rows={3}
                   value={formData.credential}
                   onChange={(e) => setFormData({ ...formData, credential: e.target.value })}
                   placeholder={
                     modalMode === 'edit'
-                      ? 'Kosongkan jika tetap memakai kredensial tersimpan'
-                      : 'API Key (misal: sk-...) opsional jika proxy lokal'
+                      ? 'Satu key per baris. Kosongkan jika tidak menambah key.'
+                      : 'Satu key per baris (misal: sk-...). Opsional jika proxy lokal.'
                   }
+                  autoComplete="off"
+                  spellCheck={false}
                   className="w-full px-3.5 py-2 text-xs rounded-xl border border-neutral-200 bg-neutral-50 text-neutral-950 placeholder:text-neutral-400 font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950"
                 />
                 <div className="flex items-center gap-1.5 text-[11px] text-neutral-500 mt-1.5 font-mono">
