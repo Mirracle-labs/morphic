@@ -3,7 +3,8 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { streamSSE } from 'hono/streaming';
 import { chatCompletionRequestSchema } from '@morphic/shared/types';
 import { estimatePromptTokens } from '@morphic/shared/credits';
-import { startCompletion, retryAfterSeconds } from '../domain/completion';
+import { finalizeLater, startCompletion, retryAfterSeconds } from '../domain/completion';
+import { routableModelIds } from '../domain/router';
 import { logRequest } from '../middleware/logger';
 import { appFromRequest } from '../lib/app-attribution';
 import { normalizeRequest } from '../domain/normalize';
@@ -64,36 +65,63 @@ export function claudeAliasEntry(): ClaudeAliasModelEntry {
   };
 }
 
+type ModelListEntry = {
+  id: string;
+  object: 'model';
+  created: number;
+  owned_by: string;
+  display_name: string;
+  context_length: number;
+  capabilities: string[];
+  status: string;
+  replacement_model_alias: string | null;
+};
+
+// Clients such as opencode list models on every start. The list is rebuilt when the router snapshot reloads
+// (catalog edits) or after 30 s, whichever comes first.
+const MODEL_LIST_TTL_MS = 30_000;
+let modelListCache: { at: number; snapshotAt: number; data: ModelListEntry[] } | null = null;
+
 /**
- * Lists all active and deprecated models supported by the gateway.
+ * Lists the models a request can be routed to right now (active or deprecated, with a usable provider), so a
+ * client never picks a model that can only fail.
  */
 export async function handleListModels(c: Context): Promise<Response> {
-  const { db, schema: s } = await import('@morphic/db');
-  const { inArray } = await import('drizzle-orm');
-  const rows = await db
-    .select({
-      id: s.models.publicModelId,
-      displayName: s.models.displayName,
-      contextLength: s.models.contextLength,
-      capabilities: s.models.capabilities,
-      status: s.models.status,
-      replacementModelAlias: s.models.replacementModelAlias,
-    })
-    .from(s.models)
-    .where(inArray(s.models.status, ['active', 'deprecated']));
+  const routable = await routableModelIds();
+  if (!modelListCache || modelListCache.snapshotAt !== routable.snapshotAt || Date.now() - modelListCache.at > MODEL_LIST_TTL_MS) {
+    const { db, schema: s } = await import('@morphic/db');
+    const { inArray } = await import('drizzle-orm');
+    const rows = await db
+      .select({
+        id: s.models.publicModelId,
+        displayName: s.models.displayName,
+        contextLength: s.models.contextLength,
+        capabilities: s.models.capabilities,
+        status: s.models.status,
+        replacementModelAlias: s.models.replacementModelAlias,
+      })
+      .from(s.models)
+      .where(inArray(s.models.status, ['active', 'deprecated']));
+    modelListCache = {
+      at: Date.now(),
+      snapshotAt: routable.snapshotAt,
+      data: rows
+        .filter((m) => routable.ids.has(m.id))
+        .map((m) => ({
+          id: m.id,
+          object: 'model' as const,
+          created: 0,
+          owned_by: 'morphic',
+          display_name: m.displayName,
+          context_length: m.contextLength,
+          capabilities: m.capabilities,
+          status: m.status,
+          replacement_model_alias: m.replacementModelAlias,
+        })),
+    };
+  }
 
-  const data = rows.map((m) => ({
-    id: m.id,
-    object: 'model' as const,
-    created: 0,
-    owned_by: 'morphic',
-    display_name: m.displayName,
-    context_length: m.contextLength,
-    capabilities: m.capabilities,
-    status: m.status,
-    replacement_model_alias: m.replacementModelAlias,
-  }));
-
+  const data = [...modelListCache.data];
   // Additive Anthropic alias whenever the edge is enabled.
   if (anthropicEnabled()) data.unshift(claudeAliasEntry());
 
@@ -565,14 +593,14 @@ export async function handleChatCompletions(c: Context): Promise<Response> {
         status = 'success';
       }
 
-      await result.finalize({
+      finalizeLater(result.finalize({
         promptTokens: promptT,
         completionTokens: completionT,
         latencyMs: Date.now() - startedAt,
         status,
         errorType: streamErrorType,
         streamed: true,
-      });
+      }));
     });
   }
 
@@ -581,14 +609,14 @@ export async function handleChatCompletions(c: Context): Promise<Response> {
   const sanitized = result.sanitized;
   if (!sanitized) {
     // Defensive: a non-stream success must always carry a sanitized body.
-    await result.finalize({
+    finalizeLater(result.finalize({
       promptTokens: result.promptTokens,
       completionTokens: 0,
       latencyMs: Date.now() - startedAt,
       status: 'error',
       errorType: 'invalid_upstream_response',
       streamed: false,
-    });
+    }));
     return c.json(
       { error: { message: 'upstream provider error', type: 'server_error', code: 'provider_error' } },
       502,
@@ -598,13 +626,13 @@ export async function handleChatCompletions(c: Context): Promise<Response> {
   const usage = (sanitized.json as { usage?: { prompt_tokens?: number; completion_tokens?: number } }).usage;
   const promptT = usage?.prompt_tokens ?? result.promptTokens;
   const completionT = usage?.completion_tokens ?? 0;
-  await result.finalize({
+  finalizeLater(result.finalize({
     promptTokens: promptT,
     completionTokens: completionT,
     latencyMs: Date.now() - startedAt,
     status: 'success',
     streamed: false,
-  });
+  }));
 
   return c.body(sanitized.body, upstream.status as ContentfulStatusCode, { 'content-type': 'application/json' });
 }

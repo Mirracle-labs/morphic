@@ -18,6 +18,7 @@ import { formatBodyLimit } from '../middleware/body-limit';
 import { appFromRequest } from '../lib/app-attribution';
 import {
   buildPromptText,
+  finalizeLater,
   retryAfterSeconds,
   startCompletion,
   type CompletionFailure,
@@ -386,28 +387,28 @@ anthropic.post('/messages', async (c) => {
           status = 'success';
         }
 
-        await result.finalize({
+        finalizeLater(result.finalize({
           promptTokens: usage?.prompt_tokens ?? result.promptTokens,
           completionTokens,
           latencyMs: Date.now() - startedAt,
           status,
           errorType: streamErrorType,
           streamed: true,
-        });
+        }));
       });
     }
 
     // Non-stream: the shared loop already read, validated and sanitized the body.
     const upstream = result.sanitized?.json;
     if (!upstream) {
-      await result.finalize({
+      finalizeLater(result.finalize({
         promptTokens: result.promptTokens,
         completionTokens: 0,
         latencyMs: Date.now() - startedAt,
         status: 'error',
         errorType: 'invalid_upstream_response',
         streamed: false,
-      });
+      }));
       return fail(c, 500, 'api_error', 'upstream provider error');
     }
 
@@ -421,24 +422,24 @@ anthropic.post('/messages', async (c) => {
       // the next served entry has `reasoning_echo_required=true`.
       rememberReasoningFromCompletion(upstream);
     } catch {
-      await result.finalize({
+      finalizeLater(result.finalize({
         promptTokens: result.promptTokens,
         completionTokens: 0,
         latencyMs: Date.now() - startedAt,
         status: 'error',
         errorType: 'invalid_upstream_response',
         streamed: false,
-      });
+      }));
       return fail(c, 500, 'api_error', 'upstream provider error');
     }
 
-    await result.finalize({
+    finalizeLater(result.finalize({
       promptTokens: message.usage.input_tokens,
       completionTokens: message.usage.output_tokens,
       latencyMs: Date.now() - startedAt,
       status: 'success',
       streamed: false,
-    });
+    }));
     return c.json(message);
   } catch (error) {
     console.error('[anthropic] request failed', { requestId, name: (error as Error)?.name ?? 'unknown' });

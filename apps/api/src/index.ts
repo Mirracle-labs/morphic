@@ -14,6 +14,7 @@ import { assertPaypalConfig } from './lib/paypal';
 import { warnIfProxyTrustUnset } from './lib/ip';
 import { runLeased } from './lib/job-lease';
 import { initDbFailoverMonitor, runFallbackSyncJob, scheduleStartupSelfCheck } from './lib/db-failover-monitor';
+import { drainSettlements } from './domain/completion';
 
 // Validate Duitku environment config at startup. Production-mode runs must hard-exit
 // on misconfiguration; development/sandbox keeps warn-and-boot for local work.
@@ -35,9 +36,17 @@ initDbFailoverMonitor();
 scheduleStartupSelfCheck();
 
 const port = Number(process.env.API_PORT ?? 8787);
-serve({ fetch: app.fetch, port }, (info) => {
+const server = serve({ fetch: app.fetch, port }, (info) => {
   console.log(`morphic api listening on :${info.port}`);
 });
+
+// Responses no longer wait for billing, so a restart lets in-flight settlements finish first.
+for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+  process.once(signal, () => {
+    server.close();
+    void drainSettlements().finally(() => process.exit(0));
+  });
+}
 
 // Every job runs through runLeased: one node wins each interval (see
 // lib/job-lease.ts). Same intervals, same job bodies, same per-job logging.

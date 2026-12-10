@@ -14,6 +14,7 @@ process.env.ANTHROPIC_ENABLED = 'true';
 process.env.TEST_UPSTREAM_KEY = 'sk-test';
 const { app } = await import('../app');
 const { invalidateRouterCache } = await import('../domain/router');
+const { drainSettlements } = await import('../domain/completion');
 
 const uid = () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 const originalDefault = process.env.ANTHROPIC_DEFAULT_MODEL;
@@ -161,6 +162,7 @@ test('Phase2: non-stream text, x-api-key, ?beta=true, and alias mapping', async 
     content: 'be terse',
   });
 
+  await drainSettlements();
   const [usage] = await db
     .select()
     .from(s.usageRecords)
@@ -232,6 +234,7 @@ test('Phase2: streaming emits Anthropic events, no [DONE], and bills usage', asy
   assert.equal(text.includes('[DONE]'), false);
   assert.match(text, /"stop_reason":"end_turn"/);
 
+  await drainSettlements();
   const [usage] = await db
     .select()
     .from(s.usageRecords)

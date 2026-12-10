@@ -3,6 +3,7 @@ import { estimatePromptTokens, estimatePromptTokensForReservation } from '@morph
 import {
   createRoutePlan,
   callProvider,
+  coolDownKey,
   normalizeUpstreamError,
   type ResolvedRoute,
   type NormalizedError,
@@ -132,7 +133,6 @@ export interface CompletionSuccess {
   kind: 'success';
   route: ResolvedRoute;
   upstream: Response;
-  reservation: Reservation;
   promptTokens: number;
   gatewayLatencyMs: number;
   body: Record<string, unknown>;
@@ -146,6 +146,66 @@ export interface CompletionSuccess {
 export type CompletionResult = CompletionRefusal | CompletionFailure | CompletionSuccess;
 
 const DEFAULT_MAX_POOL_ATTEMPTS = 3;
+
+/** Settlements still writing after their response went out; a restart waits for them (see index.ts). */
+const pendingSettlements = new Set<Promise<unknown>>();
+
+/**
+ * Settle without holding the response: the client already has every byte, and settling is several
+ * round trips to a distant database. Failures are logged; the reservation sweep refunds what never settled.
+ */
+export function finalizeLater(settlement: Promise<unknown>): void {
+  const tracked = settlement
+    .catch((error: unknown) => console.error('[billing] settle failed', { name: (error as Error)?.name ?? 'unknown' }))
+    .finally(() => pendingSettlements.delete(tracked));
+  pendingSettlements.add(tracked);
+}
+
+/** Wait for in-flight settlements, at most `timeoutMs`. */
+export async function drainSettlements(timeoutMs = 10_000): Promise<void> {
+  if (!pendingSettlements.size) return;
+  await Promise.race([Promise.allSettled([...pendingSettlements]), new Promise((resolve) => setTimeout(resolve, timeoutMs))]);
+}
+
+/** userId -> when a reservation last went through. Process-local; a miss only costs the slow path. */
+const lastReserveOk = new Map<string, number>();
+const SPECULATE_WINDOW_MS = 10 * 60_000;
+
+function recentlyReserved(userId: string): boolean {
+  if (process.env.SPECULATIVE_DISPATCH === 'false') return false;
+  const at = lastReserveOk.get(userId);
+  return at !== undefined && Date.now() - at < SPECULATE_WINDOW_MS;
+}
+
+/** The reservation if it has already settled; `true` while it is still running. */
+async function settledOrPending(reservation: Promise<Reservation | null>): Promise<Reservation | true | null> {
+  return Promise.race([reservation, new Promise<true>((resolve) => setImmediate(() => resolve(true)))]);
+}
+
+function markReserved(userId: string, ok: boolean): void {
+  if (!ok) {
+    lastReserveOk.delete(userId);
+    return;
+  }
+  lastReserveOk.set(userId, Date.now());
+  if (lastReserveOk.size > 50_000) lastReserveOk.clear();
+}
+
+/** A refused or out-of-credit key sits out this long before it is tried again. */
+const KEY_REFUSED_COOLDOWN_MS = 10 * 60_000;
+
+/** How long a rate-limited key sits out: the upstream's Retry-After (seconds or a date), else 60 s, within 5 s to 10 min. */
+export function keyCooldownMs(retryAfter: string | null | undefined, now = Date.now()): number {
+  const raw = retryAfter?.trim();
+  let ms = 60_000;
+  if (raw) {
+    const seconds = Number(raw);
+    const at = Date.parse(raw);
+    if (Number.isFinite(seconds) && seconds > 0) ms = seconds * 1000;
+    else if (!Number.isNaN(at)) ms = at - now;
+  }
+  return Math.min(10 * 60_000, Math.max(5_000, ms));
+}
 
 /** Max sequential attempts per request; read per call so tests can tune it. */
 export function maxPoolAttempts(env: NodeJS.ProcessEnv = process.env): number {
@@ -441,56 +501,11 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
   const initialBody = input.prepareBody ? input.prepareBody(route) : input.body;
   if (!initialBody) throw new Error('startCompletion requires body or prepareBody');
 
-  const promptTokens = estimateBodyTokens(initialBody);
-  let reservation: Reservation;
-  try {
-    reservation = await reserve({
-      userId,
-      apiKeyId,
-      model: { id: plan.modelId, contextLength: plan.contextLength, pricing: plan.pricing },
-      promptTokens: estimateBodyTokensForReservation(initialBody),
-      requestedMaxTokens: requestedOutputCap(initialBody),
-      requestId,
-    });
-  } catch (error) {
-    if (error instanceof InsufficientCreditsError) {
-      logRequest({
-        requestId,
-        userId,
-        apiKeyId,
-        modelAlias: publicModelId,
-        resolvedModelId: plan.modelId,
-        providerName: route.providerName,
-        servedProviderId: null,
-        servedProviderModelId: null,
-        attempts: 0,
-        failoverReasons: [],
-        attemptLatenciesMs: [],
-        promptTokens,
-        completionTokens: 0,
-        creditsConsumed: 0,
-        latencyMs: Date.now() - startedAt,
-        gatewayLatencyMs: Date.now() - startedAt,
-        status: 'error',
-        errorType: 'insufficient_credits',
-        streamed: wantsStream,
-      });
-      return {
-        kind: 'refusal',
-        reason: 'insufficient_credits',
-        route,
-        message: error.message,
-      };
-    }
-    throw error;
-  }
-
-  const gatewayLatencyMs = Date.now() - startedAt;
-
   /** Dispatch one candidate. For non-stream, read and validate the body here so it can fail over. */
   const attemptOnce = async (
     candidate: ResolvedRoute,
     candidateBody: Record<string, unknown>,
+    signal: AbortSignal | undefined = input.signal,
   ): Promise<AttemptResult> => {
     let res: Response;
     try {
@@ -498,12 +513,15 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
         route: candidate,
         body: candidateBody,
         stream: wantsStream,
-        signal: input.signal,
+        signal,
         totalTimeoutMs: input.totalTimeoutMs,
         ttfbTimeoutMs: input.ttfbTimeoutMs,
       });
     } catch (error) {
-      const kind = classifyAttemptError(error, input.signal);
+      // No response headers within the total budget means nothing reached the client yet, so it fails over
+      // like a missed first byte instead of ending the request with a 504.
+      const thrown = classifyAttemptError(error, signal);
+      const kind = thrown === 'timeout' ? 'ttfb_timeout' : thrown;
       const norm = normalizeUpstreamError(kind);
       // Internal only: never log prompts, headers or credentials.
       console.error('[gateway] upstream error', {
@@ -541,7 +559,7 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
     try {
       text = await res.text();
     } catch (error) {
-      const kind = classifyAttemptError(error, input.signal);
+      const kind = classifyAttemptError(error, signal);
       const norm = normalizeUpstreamError(kind);
       console.error('[gateway] upstream body read failed', {
         requestId,
@@ -589,15 +607,88 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
     return { ok: true, res, sanitized };
   };
 
+  const promptTokens = estimateBodyTokens(initialBody);
+  // The reservation is a transaction of several round trips to the database, which sits far from the API
+  // (about 2 s). For a user whose last reservation went through, the request is dispatched and streamed
+  // while it runs. If it is then refused, the upstream call is aborted and the request is not charged, so
+  // a user whose balance has just run out gets at most those seconds of output for free. Everyone else
+  // waits for the reservation before anything is dispatched.
+  const speculative = recentlyReserved(userId);
+  const speculate = new AbortController();
+  const attemptSignal = speculative
+    ? input.signal
+      ? AbortSignal.any([input.signal, speculate.signal])
+      : speculate.signal
+    : input.signal;
+  const firstAttempt = speculative ? attemptOnce(route, initialBody, attemptSignal) : null;
+  let reserveError: unknown = null;
+  const reservationP: Promise<Reservation | null> = reserve({
+    userId,
+    apiKeyId,
+    model: { id: plan.modelId, contextLength: plan.contextLength, pricing: plan.pricing },
+    promptTokens: estimateBodyTokensForReservation(initialBody),
+    requestedMaxTokens: requestedOutputCap(initialBody),
+    requestId,
+  }).then(
+    (reservation) => {
+      markReserved(userId, true);
+      return reservation;
+    },
+    (error: unknown) => {
+      reserveError = error;
+      speculate.abort();
+      if (error instanceof InsufficientCreditsError) markReserved(userId, false);
+      else console.error('[billing] reserve failed', { requestId, name: (error as Error)?.name, code: (error as { code?: string })?.code });
+      return null;
+    },
+  );
+  const firstRoute = route;
+  const refuse = (): CompletionRefusal => {
+    const error = reserveError;
+    if (!(error instanceof InsufficientCreditsError)) throw error;
+    logRequest({
+      requestId,
+      userId,
+      apiKeyId,
+      modelAlias: publicModelId,
+      resolvedModelId: plan.modelId,
+      providerName: firstRoute.providerName,
+      servedProviderId: null,
+      servedProviderModelId: null,
+      attempts: 0,
+      failoverReasons: [],
+      attemptLatenciesMs: [],
+      promptTokens,
+      completionTokens: 0,
+      creditsConsumed: 0,
+      latencyMs: Date.now() - startedAt,
+      gatewayLatencyMs: Date.now() - startedAt,
+      status: 'error',
+      errorType: 'insufficient_credits',
+      streamed: wantsStream,
+    });
+    return {
+      kind: 'refusal',
+      reason: 'insufficient_credits',
+      route: firstRoute,
+      message: error.message,
+    };
+  };
+  if (!speculative && !(await reservationP)) return refuse();
+
+  const gatewayLatencyMs = Date.now() - startedAt;
+
   const maxAttempts = maxPoolAttempts();
   const attempts: CompletionAttempt[] = [];
   let lastFailure: Extract<AttemptResult, { ok: false }> & { route: ResolvedRoute } | null = null;
   let success: Extract<AttemptResult, { ok: true }> | null = null;
   let currentBody = initialBody;
 
+  let pendingFirst = firstAttempt;
   for (;;) {
-    const attemptStartedAt = Date.now();
-    const outcome = await attemptOnce(route, currentBody);
+    const attemptStartedAt = pendingFirst ? startedAt : Date.now();
+    const outcome = await (pendingFirst ?? attemptOnce(route, currentBody, attemptSignal));
+    pendingFirst = null;
     const latencyMs = Date.now() - attemptStartedAt;
 
     if (outcome.ok) {
@@ -620,8 +711,19 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
     });
     lastFailure = { ...outcome, route };
 
+    // A rate limit or a refused/empty key is about that key, not the provider: with other keys on the
+    // provider, cool just this key so later requests skip it, and leave the provider's circuit alone.
+    // Once every key of the provider is cooling, it is the provider failing, and the circuit counts it.
+    const keyLevel =
+      route.keyCount > 1 &&
+      (outcome.norm.code === 'provider_rate_limited' || outcome.norm.code === 'provider_auth_failed') &&
+      coolDownKey(
+        route,
+        outcome.norm.code === 'provider_rate_limited' ? keyCooldownMs(outcome.res?.headers.get('retry-after')) : KEY_REFUSED_COOLDOWN_MS,
+      );
+
     // Exactly once per attempt.
-    if (outcome.norm.countAsFailure) {
+    if (outcome.norm.countAsFailure && !keyLevel) {
       const beforeFailure = await getCircuitState(route.providerId, route.providerModelId);
       await recordFailure(route.providerId, route.providerModelId);
       if (beforeFailure.state !== 'open') {
@@ -644,7 +746,7 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
 
     if (outcome.res) await outcome.res.body?.cancel().catch(() => {});
 
-    if (!outcome.norm.failover || input.signal?.aborted || attempts.length >= maxAttempts) break;
+    if (!outcome.norm.failover || attemptSignal?.aborted || attempts.length >= maxAttempts) break;
 
     const next = await plan.next();
     if (!next) break; // return the last failure's envelope
@@ -661,7 +763,9 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
     upstreamStatus: UpstreamErrorInput;
     error: string;
     res?: Response;
-  }): Promise<CompletionFailure> => {
+  }): Promise<CompletionFailure | CompletionRefusal> => {
+    const reservation = await reservationP;
+    if (!reservation) return refuse();
     let retryAfterSec: number | undefined;
     if (failure.upstreamStatus === 429 || failure.norm.httpStatus === 429) {
       const raw = failure.res?.headers.get('retry-after')?.trim();
@@ -731,6 +835,14 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
     };
   };
 
+  // A whole non-stream body could not be taken back, so it waits for the reservation; a stream starts
+  // now and is cut if the reservation is refused later.
+  if (success && !(wantsStream ? await settledOrPending(reservationP) : await reservationP)) {
+    // Refused before the response went out: nothing reaches the client.
+    await success.res.body?.cancel().catch(() => {});
+    return refuse();
+  }
+
   if (!success) {
     // The first candidate always exists here (handled above), so a failure must exist too.
     if (!lastFailure) throw new Error('completion failed without an attempt');
@@ -738,8 +850,12 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
   }
 
   const finalize = async (metrics: FinalizeInput): Promise<FinalizedCompletion> => {
-    const status = metrics.status ?? 'success';
-    const settleRes = await settle({
+    // Null only when a speculative request was refused mid-stream: the stream was cut and nothing is charged.
+    const reservation = await reservationP;
+    const status = reservation ? (metrics.status ?? 'success') : 'error';
+    const settleRes = !reservation
+      ? { actualCredits: 0, upstreamCostCredits: null, unlimitedPass: false }
+      : await settle({
       reservation,
       app,
       userId,
@@ -753,7 +869,7 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
       latencyMs: metrics.latencyMs,
       streamed: metrics.streamed,
     });
-    if (reservation.sourceType === 'balance') void notifyLowBalance(userId);
+    if (reservation?.sourceType === 'balance') void notifyLowBalance(userId);
     if (
       !settleRes.unlimitedPass &&
       settleRes.upstreamCostCredits != null &&
@@ -779,7 +895,11 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
       latencyMs: metrics.latencyMs,
       gatewayLatencyMs,
       status,
-      errorType: metrics.errorType ?? null,
+      errorType: reservation
+        ? (metrics.errorType ?? null)
+        : reserveError instanceof InsufficientCreditsError
+          ? 'insufficient_credits'
+          : 'billing_unavailable',
       streamed: metrics.streamed,
     });
     logCompletionMetrics({
@@ -796,7 +916,6 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
     kind: 'success',
     route: servedRoute,
     upstream: success.res,
-    reservation,
     promptTokens,
     gatewayLatencyMs,
     body: currentBody,

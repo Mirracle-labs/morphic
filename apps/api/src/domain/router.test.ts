@@ -10,7 +10,7 @@ import { after, afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { db, schema as s } from '@morphic/db';
 import { inArray } from 'drizzle-orm';
-import { encrypt } from '@morphic/shared/provider-crypto';
+import { encrypt, encryptProviderKeys } from '@morphic/shared/provider-crypto';
 import type {
   ResolvedRoute,
   RoutePlan,
@@ -27,9 +27,9 @@ process.env.CB_FAILURE_THRESHOLD = '2';
 process.env.CB_FAILURE_WINDOW_MS = '60000';
 process.env.CB_OPEN_DURATION_MS = '120000';
 
-const { createRoutePlan, invalidateRouterCache, setRouterSnapshotLoaderForTests } = await import(
-  './router.js'
-);
+const { coolDownKey, createRoutePlan, invalidateRouterCache, resetKeyCooldownsForTests, setRouterSnapshotLoaderForTests } =
+  await import('./router.js');
+const { keyCooldownMs } = await import('./completion.js');
 const { recordFailure } = await import('./circuit-breaker.js');
 
 const uid = () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -267,6 +267,76 @@ test('1D: ascending priority, weighted spread inside a priority and non-positive
     (await collectRoutes(stable)).map((route) => route.providerModelId),
     ['model-a', 'model-b', 'model-d', 'model-c'],
   );
+});
+
+test('multi-key: each key of a provider is a candidate, sharing the provider weight', async () => {
+  process.env.POOL_ENABLED = 'true';
+  process.env.PROVIDER_ENC_KEY = 'a'.repeat(64);
+  const model = seamModel({ id: 'seam-keys-model', publicModelId: 'seam-keys-model' });
+  const source: RouterSnapshotSource = {
+    models: [model],
+    providers: [
+      seamProvider('seam-keys-a', { encryptedCredentials: encryptProviderKeys(['sk-a1', 'sk-a2', 'sk-a3']), credentialReference: null }),
+      seamProvider('seam-keys-b', { encryptedCredentials: encrypt('sk-b'), credentialReference: null }),
+    ],
+    pool: [
+      seamPool({ id: 'k-a', modelId: model.id, providerId: 'seam-keys-a', providerModelId: 'model-a', weight: 100 }),
+      seamPool({ id: 'k-b', modelId: model.id, providerId: 'seam-keys-b', providerModelId: 'model-b', weight: 100 }),
+    ],
+  };
+  setRouterSnapshotLoaderForTests(async () => source);
+  invalidateRouterCache();
+
+  const plan = requirePlan(await createRoutePlan(model.publicModelId, { rng: () => 0 }));
+  assert.equal(plan.candidateCount, 4, 'three keys on A plus one on B');
+  const routes = await collectRoutes(plan);
+  // rng 0 keeps the build order: A's keys (weight 100/3 each), then B.
+  assert.deepEqual(routes.map((route) => route.credential), ['sk-a1', 'sk-a2', 'sk-a3', 'sk-b']);
+
+  // A's three keys together weigh 100, the same as B: a roll just past 100 lands on B first.
+  invalidateRouterCache();
+  const split = requirePlan(await createRoutePlan(model.publicModelId, { rng: () => 0.51 }));
+  assert.equal((await collectRoutes(split))[0]!.credential, 'sk-b');
+});
+
+test('multi-key: a cooled key is skipped while its provider has a free key, and tried again when all are cooling', async () => {
+  process.env.POOL_ENABLED = 'true';
+  process.env.PROVIDER_ENC_KEY = 'a'.repeat(64);
+  resetKeyCooldownsForTests();
+  const model = seamModel({ id: 'seam-cool-model', publicModelId: 'seam-cool-model' });
+  const source: RouterSnapshotSource = {
+    models: [model],
+    providers: [seamProvider('seam-cool-a', { encryptedCredentials: encryptProviderKeys(['sk-c1', 'sk-c2']), credentialReference: null })],
+    pool: [seamPool({ id: 'c-a', modelId: model.id, providerId: 'seam-cool-a', providerModelId: 'model-a' })],
+  };
+  setRouterSnapshotLoaderForTests(async () => source);
+  invalidateRouterCache();
+
+  const first = requirePlan(await createRoutePlan(model.publicModelId, { rng: () => 0 }));
+  const firstRoute = (await first.next())!;
+  assert.equal(firstRoute.credential, 'sk-c1');
+  assert.equal(firstRoute.keyCount, 2);
+
+  // sk-c1 hit its limit: the next request goes straight to sk-c2, no attempt spent on sk-c1.
+  assert.equal(coolDownKey(firstRoute, 60_000), true, 'sk-c2 is still free');
+  const second = requirePlan(await createRoutePlan(model.publicModelId, { rng: () => 0 }));
+  assert.deepEqual((await collectRoutes(second)).map((route) => route.credential), ['sk-c2']);
+
+  // Both cooling: the provider is still tried with every key rather than dropped.
+  assert.equal(coolDownKey({ providerId: 'seam-cool-a', credential: 'sk-c2' }, 60_000), false, 'no free key left');
+  const third = requirePlan(await createRoutePlan(model.publicModelId, { rng: () => 0 }));
+  assert.deepEqual((await collectRoutes(third)).map((route) => route.credential), ['sk-c1', 'sk-c2']);
+  resetKeyCooldownsForTests();
+});
+
+test('multi-key: rate-limit cooldown follows Retry-After within 5 s to 10 min', () => {
+  const now = Date.parse('2026-12-10T00:00:00Z');
+  assert.equal(keyCooldownMs(null, now), 60_000);
+  assert.equal(keyCooldownMs('30', now), 30_000);
+  assert.equal(keyCooldownMs('1', now), 5_000);
+  assert.equal(keyCooldownMs('99999', now), 600_000);
+  assert.equal(keyCooldownMs('Thu, 10 Dec 2026 00:02:00 GMT', now), 120_000);
+  assert.equal(keyCooldownMs('garbage', now), 60_000);
 });
 
 test('1D: disabled pool rows, disabled providers, missing credentials and inactive models are filtered', async () => {

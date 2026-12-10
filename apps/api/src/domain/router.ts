@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto';
 import { db, schema as s } from '@morphic/db';
-import { resolveProviderCredential } from '@morphic/shared/provider-crypto';
+import { resolveProviderCredentials } from '@morphic/shared/provider-crypto';
 import { isPoolEnabled } from '@morphic/shared/model-readiness';
 import { normalizeModelId } from '@morphic/shared/models';
 import { checkCircuit, getCircuitState } from './circuit-breaker';
@@ -29,6 +30,8 @@ export interface ResolvedRoute {
   attemptIndex: number;
   /** True when this route holds the single half-open trial for its circuit. */
   isTrial: boolean;
+  /** How many API keys this route's provider holds; with more than one, a key-level error cools that key only. */
+  keyCount: number;
   /** Per-pool-entry time-to-first-byte budget, streaming only (Pooling 1E). */
   ttfbTimeoutMs: number | null;
   // ── Protocol Phase 4 capability matrix ──────────────────────────────────
@@ -148,6 +151,7 @@ interface RouteCandidate {
   baseUrl: string;
   /** Kept only inside the plan closure; never on the plan object. */
   credential: string;
+  keyCount: number;
   providerModelId: string;
   priority: number;
   weight: number;
@@ -186,8 +190,8 @@ let routerSnapshot: RouterSnapshot | null = null;
 let refreshInFlight: Promise<RouterSnapshot> | null = null;
 /** After a failed refresh, serve the stale snapshot without retrying until this instant. */
 let refreshNotBefore = 0;
-/** providerId -> decrypted credential (or null). Cleared whenever the snapshot changes. */
-const credentialCache = new Map<string, string | null>();
+/** providerId -> decrypted keys (empty when none). Cleared whenever the snapshot changes. */
+const credentialCache = new Map<string, string[]>();
 
 /** Drop the snapshot and every memoized credential. Tests and future admin tooling. */
 export function invalidateRouterCache(): void {
@@ -331,24 +335,71 @@ function findModel(
   );
 }
 
-function credentialFor(snapshot: RouterSnapshot, providerId: string): string | null {
-  if (credentialCache.has(providerId)) return credentialCache.get(providerId) ?? null;
+function credentialsFor(snapshot: RouterSnapshot, providerId: string): string[] {
+  const cached = credentialCache.get(providerId);
+  if (cached) return cached;
   const provider = snapshot.providers.get(providerId);
-  let credential: string | null = null;
+  let keys: string[] = [];
   if (provider) {
     try {
-      credential = resolveProviderCredential(provider.encryptedCredentials, provider.credentialReference);
+      keys = resolveProviderCredentials(provider.encryptedCredentials, provider.credentialReference);
     } catch (error) {
       // Log only the provider id and error name; never the encrypted blob or key material.
       console.error('[router] failed to resolve provider credential', {
         providerId,
         name: (error as Error)?.name ?? 'unknown',
       });
-      credential = null;
+      keys = [];
     }
   }
-  credentialCache.set(providerId, credential);
-  return credential;
+  credentialCache.set(providerId, keys);
+  return keys;
+}
+
+// Keys that were just rate limited or refused, skipped until the stored instant. Process-local: each API
+// instance learns on its own, at the cost of one failed attempt. The map holds a hash, never the key.
+const keyCooldownUntil = new Map<string, number>();
+const keyCooldownId = (providerId: string, key: string) =>
+  `${providerId}:${createHash('sha256').update(key).digest('base64url').slice(0, 22)}`;
+
+/**
+ * Skip this route's key for `ms`, so the next requests go straight to the provider's other keys. Returns
+ * whether the provider still has a key that is not cooling: when it has none, the error was the provider's
+ * (capacity, an unavailable model), not one key's, and the caller should count it against the provider.
+ */
+export function coolDownKey(route: Pick<ResolvedRoute, 'providerId' | 'credential'>, ms: number): boolean {
+  if (!route.credential || !(ms > 0)) return false;
+  const now = Date.now();
+  keyCooldownUntil.set(keyCooldownId(route.providerId, route.credential), now + ms);
+  if (keyCooldownUntil.size > 10_000) {
+    for (const [id, until] of keyCooldownUntil) if (until <= now) keyCooldownUntil.delete(id);
+  }
+  return (credentialCache.get(route.providerId) ?? []).some((key) => !isCooling(route.providerId, key, now));
+}
+
+/** Test seam: forget every cooled key. */
+export function resetKeyCooldownsForTests(): void {
+  keyCooldownUntil.clear();
+}
+
+function isCooling(providerId: string, key: string, now: number): boolean {
+  const until = keyCooldownUntil.get(keyCooldownId(providerId, key));
+  return until !== undefined && until > now;
+}
+
+/**
+ * One candidate per usable key of a provider. The route's weight is split across those keys, so a provider
+ * with three keys draws the same share of traffic as with one, spread over the keys; a key that fails hands
+ * the request to the next candidate like any other failover. Cooling keys are left out while another key of
+ * the provider is free; when every key is cooling they are all tried rather than dropping the provider.
+ */
+function pushPerKey(eligible: RouteCandidate[], keys: string[], candidate: Omit<RouteCandidate, 'credential' | 'keyCount'>): void {
+  const now = Date.now();
+  const free = keys.filter((key) => !isCooling(candidate.providerId, key, now));
+  const use = free.length ? free : keys;
+  for (const credential of use) {
+    eligible.push({ ...candidate, credential, keyCount: keys.length, weight: candidate.weight / use.length });
+  }
 }
 
 function modelUpstreamPricing(model: RouterModelSource): RoutePricing | null {
@@ -395,19 +446,18 @@ function buildCandidates(
     for (const entry of enabledPool) {
       const provider = snapshot.providers.get(entry.providerId);
       if (!provider || provider.status !== 'active') continue;
-      const credential = credentialFor(snapshot, entry.providerId);
-      if (!credential) continue;
+      const keys = credentialsFor(snapshot, entry.providerId);
+      if (!keys.length) continue;
       // Phase 4 only serves OpenAI translation. A future Phase 5 entry is not
       // routable yet; skipping is safer than sending it an OpenAI payload.
       if (entry.apiFormat !== 'openai') continue;
       // D9: an entry that declares less context than its model is a misconfigured
       // pool row. Never serve a request from it; other entries may still qualify.
       if (entry.contextLength != null && entry.contextLength < model.contextLength) continue;
-      eligible.push({
+      pushPerKey(eligible, keys, {
         providerId: provider.id,
         providerName: provider.name,
         baseUrl: provider.baseUrl,
-        credential,
         providerModelId: entry.providerModelId,
         priority: entry.priority,
         weight: entry.weight,
@@ -441,13 +491,12 @@ function buildCandidates(
     };
     const primary = snapshot.providers.get(model.providerId);
     if (primary && primary.status === 'active') {
-      const credential = credentialFor(snapshot, primary.id);
-      if (credential) {
-        eligible.push({
+      const keys = credentialsFor(snapshot, primary.id);
+      if (keys.length) {
+        pushPerKey(eligible, keys, {
           providerId: primary.id,
           providerName: primary.name,
           baseUrl: primary.baseUrl,
-          credential,
           providerModelId: model.providerModelId,
           priority: 1,
           weight: 100,
@@ -461,13 +510,12 @@ function buildCandidates(
     if (model.fallbackProviderId && model.fallbackProviderId !== model.providerId) {
       const fallback = snapshot.providers.get(model.fallbackProviderId);
       if (fallback && fallback.status === 'active') {
-        const credential = credentialFor(snapshot, fallback.id);
-        if (credential) {
-          eligible.push({
+        const keys = credentialsFor(snapshot, fallback.id);
+        if (keys.length) {
+          pushPerKey(eligible, keys, {
             providerId: fallback.id,
             providerName: fallback.name,
             baseUrl: fallback.baseUrl,
-            credential,
             providerModelId: model.providerModelId,
             priority: 2,
             weight: 100,
@@ -559,6 +607,22 @@ async function isCircuitBlocked(providerId: string, providerModelId: string): Pr
   if (!state.openUntil) return true;
   const until = Date.parse(state.openUntil);
   return Number.isFinite(until) ? until > Date.now() : true;
+}
+
+/**
+ * Public ids of the models a request can be routed to right now: not inactive, with at least one enabled
+ * route whose provider is active and has a credential. Read from the snapshot, so no database round trip.
+ */
+export async function routableModelIds(): Promise<{ ids: Set<string>; snapshotAt: number }> {
+  const snapshot = await getSnapshot();
+  const usePool = poolEnabled();
+  const ids = new Set<string>();
+  for (const model of snapshot.byModelId.values()) {
+    if (model.status !== 'inactive' && buildCandidates(snapshot, model, usePool, []).candidates.length > 0) {
+      ids.add(model.publicModelId);
+    }
+  }
+  return { ids, snapshotAt: snapshot.loadedAt };
 }
 
 export interface RoutePlanOptions {
@@ -668,6 +732,7 @@ export async function createRoutePlan(
     deprecationWarning,
     attemptIndex,
     isTrial,
+    keyCount: candidate.keyCount,
     ttfbTimeoutMs: candidate.ttfbTimeoutMs,
     supportsTools: candidate.supportsTools,
     supportsParallelTools: candidate.supportsParallelTools,
@@ -765,7 +830,15 @@ export class OpenAiCompatibleAdapter implements IAiProviderAdapter {
     // Client disconnect aborts the upstream call too, so we stop paying for tokens nobody reads.
     const timeoutMs =
       req.totalTimeoutMs && req.totalTimeoutMs > 0 ? req.totalTimeoutMs : resolveUpstreamTotalTimeoutMs();
-    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    // A stream is held to the total budget only until headers arrive; after that a live stream may run as
+    // long as it keeps sending, and only a silent upstream is cut (see withIdleAbort). A fixed total cap
+    // cut long answers mid-way, and the client then paid the whole prompt again on its retry.
+    const totalController = new AbortController();
+    const totalTimer = setTimeout(
+      () => totalController.abort(new DOMException('upstream total timeout', 'TimeoutError')),
+      timeoutMs,
+    );
+    totalTimer.unref?.();
 
     // TTFB applies only to streams: a non-stream request legitimately takes the whole
     // generation time before headers arrive. The per-route override wins over the env default.
@@ -782,23 +855,68 @@ export class OpenAiCompatibleAdapter implements IAiProviderAdapter {
       }, ttfbMs);
     }
 
-    const signals = [timeoutSignal];
+    const signals = [totalController.signal];
     if (req.signal) signals.unshift(req.signal);
     if (ttfbController) signals.push(ttfbController.signal);
     const signal = signals.length === 1 ? signals[0]! : AbortSignal.any(signals);
 
+    let res: Response;
     try {
-      return await fetch(url, {
+      res = await fetch(url, {
         method: 'POST',
         headers,
         body: JSON.stringify(payload),
         signal,
       });
+    } catch (error) {
+      clearTimeout(totalTimer);
+      throw error;
     } finally {
       // Headers received (or the request failed): TTFB no longer applies.
       if (ttfbTimer) clearTimeout(ttfbTimer);
     }
+    if (!stream) return res; // the total budget still covers reading the body
+    clearTimeout(totalTimer);
+    return withIdleAbort(res, totalController, resolveUpstreamStreamIdleTimeoutMs());
   }
+}
+
+const DEFAULT_UPSTREAM_STREAM_IDLE_TIMEOUT_MS = 60_000;
+
+/** Longest silence allowed between two chunks of a streamed upstream body: UPSTREAM_STREAM_IDLE_TIMEOUT_MS, else 60 s. */
+export function resolveUpstreamStreamIdleTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
+  const value = Number(env.UPSTREAM_STREAM_IDLE_TIMEOUT_MS);
+  return Number.isFinite(value) && value > 0 ? value : DEFAULT_UPSTREAM_STREAM_IDLE_TIMEOUT_MS;
+}
+
+/**
+ * Pass the body through, aborting the upstream call when it sends nothing for `idleMs`. The clock runs only
+ * while waiting on the upstream, so a slow client (backpressure) never counts as an idle upstream.
+ */
+function withIdleAbort(res: Response, controller: AbortController, idleMs: number): Response {
+  if (!res.body) return res;
+  const reader = res.body.getReader();
+  const body = new ReadableStream<Uint8Array>({
+    async pull(out) {
+      const timer = setTimeout(
+        () => controller.abort(new DOMException('upstream stream idle timeout', 'TimeoutError')),
+        idleMs,
+      );
+      try {
+        const { done, value } = await reader.read();
+        if (done) out.close();
+        else out.enqueue(value);
+      } catch (error) {
+        out.error(error);
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
+    },
+  });
+  return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers });
 }
 
 export class ProviderAdapterFactory {

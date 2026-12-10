@@ -13,6 +13,7 @@ process.env.GATEWAY_IP_RPM = '3';
 process.env.TEST_UPSTREAM_KEY = 'sk-test';
 const { app } = await import('../app');
 const { callProvider, invalidateRouterCache } = await import('../domain/router');
+const { drainSettlements } = await import('../domain/completion');
 const { recordFailure, recordSuccess, checkCircuit, computeProviderAggregate } = await import('../domain/circuit-breaker');
 const { getTrustedClientIp } = await import('../lib/ip');
 const { notifyLowBalance, notifyKeyRevoked, notifyAccountSuspended } = await import('../lib/notify');
@@ -211,6 +212,7 @@ test('P1-05: streaming asks upstream for usage; without it tokens are estimated 
   );
   assert.equal(res.status, 200);
   assert.deepEqual(sentBody.stream_options, { include_usage: true });
+  await drainSettlements();
   const [usage] = await db.select().from(s.usageRecords).where(eq(s.usageRecords.userId, user.id));
   const text = 'Hello world, this is a streamed answer';
   assert.equal(usage!.completionTokens, Math.ceil(text.length / 4));
@@ -224,6 +226,7 @@ test('P3-01: settlement records upstream cost when the model has provider cost c
     chat(rawKey, { model: model.publicModelId, messages: [{ role: 'user', content: 'hi' }] }),
   );
   assert.equal(res.status, 200);
+  await drainSettlements();
   const [usage] = await db.select().from(s.usageRecords).where(eq(s.usageRecords.userId, user.id));
   assert.equal(usage!.creditsConsumed, 5); // 3 + 2 tokens at 1 credit/token
   assert.equal(usage!.upstreamCostCredits, 10);
@@ -752,6 +755,7 @@ test('G1 (T8): dense CJK prompt with small max_tokens reserves UTF-8 bytes/3 and
   );
   assert.equal(res.status, 200);
 
+  await drainSettlements();
   const [usage] = await db.select().from(s.usageRecords).where(eq(s.usageRecords.userId, user.id));
   assert.ok(usage, 'usage record created');
   // Old reservation was 25 + 1 = 26 credits; new reservation is 100 + 1 = 101 credits, so 91 is charged in full.

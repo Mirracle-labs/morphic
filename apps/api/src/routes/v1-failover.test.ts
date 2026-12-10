@@ -12,8 +12,13 @@ import { db, schema as s } from '@morphic/db';
 import { getBalance, grantCredits } from '@morphic/db/billing';
 import { eq, inArray } from 'drizzle-orm';
 import {
+  contentChunk,
+  endSse,
   okCompletionBody,
+  openSse,
   serveMode,
+  usageChunk,
+  writeSse,
   startMockUpstream,
   type MockUpstream,
   type MockUpstreamMode,
@@ -30,6 +35,7 @@ process.env.CB_OPEN_DURATION_MS = '60000';
 
 const { app } = await import('../app');
 const { invalidateRouterCache, setRouterSnapshotLoaderForTests } = await import('../domain/router');
+const { drainSettlements } = await import('../domain/completion');
 const { checkCircuit, setCircuitStoreForTests } = await import('../domain/circuit-breaker');
 const { startCompletion } = await import('../domain/completion');
 
@@ -428,7 +434,7 @@ test('1E: a single-provider TTFB timeout is 504 and counts toward the circuit', 
   assert.equal((await usageRow(user.id)).status, 'error');
 });
 
-test('1E: the total timeout does not fail over and does not count toward the circuit', async () => {
+test('1E: a total timeout before any response fails over and counts toward the circuit', async () => {
   process.env.UPSTREAM_TOTAL_TIMEOUT_MS = '120';
   const hits: string[] = [];
   const upstream = await startRoutedUpstream({ p: 'hang-before-headers', f: 'ok' }, hits);
@@ -443,16 +449,180 @@ test('1E: the total timeout does not fail over and does not count toward the cir
   try {
     await withUpstream(upstream, async () => {
       const res = await chat(rawKey, { model: model.publicModelId, messages: userMsg });
-      assert.equal(res.status, 504);
-      assert.equal((await res.json()).error.code, 'provider_timeout');
+      assert.equal(res.status, 200, 'nothing reached the client, so the fallback serves it');
     });
   } finally {
     await upstream.close().catch(() => {});
   }
 
-  assert.deepEqual(hits, ['p'], 'a total timeout is not retryable');
-  assert.deepEqual(store.incrCalls, []);
-  assert.equal((await usageRow(user.id)).status, 'error');
+  assert.deepEqual(hits, ['p', 'f']);
+  assert.deepEqual(store.incrCalls, [failureKey(primary.id, model.providerModelId)]);
+  assert.equal((await usageRow(user.id)).status, 'success');
+});
+
+test('multi-key: a rate-limited key fails over to the next key at once, cools down, and spares the circuit', async () => {
+  process.env.PROVIDER_ENC_KEY ??= 'c'.repeat(64);
+  const { encryptProviderKeys } = await import('@morphic/shared/provider-crypto');
+  const { resetKeyCooldownsForTests } = await import('../domain/router');
+  resetKeyCooldownsForTests();
+  const seen: string[] = [];
+  const upstream = await startMockUpstream(async (req, res) => {
+    const key = String(req.headers.authorization ?? '').replace(/^Bearer /, '');
+    seen.push(key);
+    await serveMode(res, key === 'sk-limited' ? '429' : 'ok');
+  });
+  const store = createSpyStore();
+  setCircuitStoreForTests(store);
+
+  const provider = await mkProvider(upstream.baseUrl, { credentialReference: null });
+  await db
+    .update(s.providers)
+    .set({ encryptedCredentials: encryptProviderKeys(['sk-limited', 'sk-good']) })
+    .where(eq(s.providers.id, provider.id));
+  const model = await mkModel(provider.id);
+  const { rawKey } = await mkUser();
+
+  // Math.random 0 keeps build order, so the limited key is always tried first.
+  const random = Math.random;
+  Math.random = () => 0;
+  try {
+    await withUpstream(upstream, async () => {
+      const first = await chat(rawKey, { model: model.publicModelId, messages: userMsg });
+      assert.equal(first.status, 200);
+      const second = await chat(rawKey, { model: model.publicModelId, messages: userMsg });
+      assert.equal(second.status, 200);
+    });
+  } finally {
+    Math.random = random;
+    resetKeyCooldownsForTests();
+  }
+
+  assert.deepEqual(seen, ['sk-limited', 'sk-good', 'sk-good'], 'second request skips the cooling key');
+  assert.deepEqual(store.incrCalls, [], 'a key-level 429 does not count against the provider');
+});
+
+test('multi-key: when every key is rate limited, the provider circuit counts it and the next provider serves', async () => {
+  process.env.POOL_ENABLED = 'true';
+  process.env.PROVIDER_ENC_KEY ??= 'c'.repeat(64);
+  const { encryptProviderKeys } = await import('@morphic/shared/provider-crypto');
+  const { resetKeyCooldownsForTests } = await import('../domain/router');
+  resetKeyCooldownsForTests();
+  const hits: string[] = [];
+  const upstream = await startRoutedUpstream({ busy: '429', spare: 'ok' }, hits);
+  const store = createSpyStore();
+  setCircuitStoreForTests(store);
+
+  const busy = await mkProvider(`${upstream.baseUrl}/busy`, { credentialReference: null });
+  await db
+    .update(s.providers)
+    .set({ encryptedCredentials: encryptProviderKeys(['sk-b1', 'sk-b2']) })
+    .where(eq(s.providers.id, busy.id));
+  const spare = await mkProvider(`${upstream.baseUrl}/spare`);
+  const model = await mkModel(busy.id);
+  await mkPool(model.id, busy.id, { providerModelId: 'm-busy', priority: 0 });
+  await mkPool(model.id, spare.id, { providerModelId: 'm-spare', priority: 1 });
+  const { rawKey } = await mkUser();
+
+  try {
+    await withUpstream(upstream, async () => {
+      const res = await chat(rawKey, { model: model.publicModelId, messages: userMsg });
+      assert.equal(res.status, 200);
+    });
+  } finally {
+    resetKeyCooldownsForTests();
+  }
+
+  assert.deepEqual(hits, ['busy', 'busy', 'spare']);
+  assert.deepEqual(store.incrCalls, [failureKey(busy.id, 'm-busy')], 'only the last key, with none left free, counts');
+});
+
+test('speculative dispatch: a recent payer is dispatched alongside the reservation, an emptied one is still refused', async () => {
+  let hits = 0;
+  const upstream = await startMockUpstream(async (_req, res) => {
+    hits += 1;
+    await serveMode(res, 'ok', { content: 'secret answer' });
+  });
+  const model = await mkModel((await mkProvider(upstream.baseUrl)).id);
+  const { user, rawKey } = await mkUser();
+
+  await withUpstream(upstream, async () => {
+    const first = await chat(rawKey, { model: model.publicModelId, messages: userMsg });
+    assert.equal(first.status, 200);
+    const second = await chat(rawKey, { model: model.publicModelId, messages: userMsg });
+    assert.equal(second.status, 200);
+    assert.equal(hits, 2, 'one upstream call per request, speculative or not');
+
+    // Drain the wallet: the next request may reach the upstream early, but the client gets the refusal only.
+    await drainSettlements();
+    await grantCredits({ userId: user.id, amount: -(await getBalance(user.id)), entryType: 'admin_adjustment', reference: 'drain' });
+    const third = await chat(rawKey, { model: model.publicModelId, messages: userMsg });
+    assert.equal(third.status, 402);
+    assert.doesNotMatch(await third.text(), /secret answer/);
+    const fourth = await chat(rawKey, { model: model.publicModelId, messages: userMsg });
+    assert.equal(fourth.status, 402);
+    assert.ok(hits <= 3, 'after a refusal the user is back on the slow path: no early dispatch');
+  });
+});
+
+test('speculative stream: a stream refused mid-way is cut and charges nothing', async () => {
+  const upstream = await startMockUpstream(async (_req, res) => {
+    await serveMode(res, 'sse-ok');
+  });
+  const model = await mkModel((await mkProvider(upstream.baseUrl)).id);
+  const { user, rawKey } = await mkUser();
+
+  await withUpstream(upstream, async () => {
+    const warm = await chat(rawKey, { model: model.publicModelId, messages: userMsg, stream: true });
+    assert.equal(warm.status, 200);
+    await warm.text();
+    await usageRow(user.id);
+    await grantCredits({ userId: user.id, amount: -(await getBalance(user.id)), entryType: 'admin_adjustment', reference: 'drain' });
+
+    const res = await chat(rawKey, { model: model.publicModelId, messages: userMsg, stream: true });
+    await res.text();
+    assert.ok(res.status === 402 || res.status === 200, `refused or cut, got ${res.status}`);
+    await delay(500);
+    assert.equal(await getBalance(user.id), 0, 'the refused request is never charged');
+  });
+});
+
+test('stream: a live stream may outlast the total timeout; only an idle one is cut', async () => {
+  process.env.UPSTREAM_TOTAL_TIMEOUT_MS = '150';
+  process.env.UPSTREAM_STREAM_IDLE_TIMEOUT_MS = '200';
+  const upstream = await startMockUpstream(async (req, res) => {
+    openSse(res);
+    if (new URL(req.url ?? '/', 'http://mock').pathname.startsWith('/idle')) {
+      writeSse(res, contentChunk('first'));
+      return; // then silence until the server closes
+    }
+    for (let i = 0; i < 4; i++) {
+      writeSse(res, contentChunk(`part${i}`));
+      await delay(80); // 320 ms in all: past the total budget, never idle for 200 ms
+    }
+    writeSse(res, usageChunk(3, 4));
+    endSse(res);
+  });
+  const live = await mkModel((await mkProvider(upstream.baseUrl)).id);
+  const idle = await mkModel((await mkProvider(`${upstream.baseUrl}/idle`)).id);
+  const { rawKey } = await mkUser();
+
+  try {
+    await withUpstream(upstream, async () => {
+      const ok = await chat(rawKey, { model: live.publicModelId, messages: userMsg, stream: true });
+      const okText = await ok.text();
+      assert.match(okText, /part3/);
+      assert.match(okText, /\[DONE\]/);
+
+      const started = Date.now();
+      const cut = await chat(rawKey, { model: idle.publicModelId, messages: userMsg, stream: true });
+      const cutText = await cut.text();
+      assert.match(cutText, /first/);
+      assert.ok(Date.now() - started < 5_000, 'the silent stream is cut by the idle timeout');
+    });
+  } finally {
+    delete process.env.UPSTREAM_STREAM_IDLE_TIMEOUT_MS;
+    await upstream.close().catch(() => {});
+  }
 });
 
 test('1E: non-streaming requests ignore the TTFB budget and only use the total timeout', async () => {
@@ -811,6 +981,7 @@ test('1F: a failover request logs served provider, attempts, reasons, latencies 
       for (const field of ['servedProviderId', 'servedProviderModelId', 'attemptLatenciesMs', 'failoverReasons']) {
         assert.equal(text.includes(field), false, `${field} must never reach the client`);
       }
+      await drainSettlements();
     });
   } finally {
     console.info = originalInfo;
