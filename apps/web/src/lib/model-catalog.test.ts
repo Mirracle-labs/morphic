@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildCatalog, type LiveModel, type SnapshotModel } from './model-catalog.ts';
+import { buildCatalog, gatewayAcceptsImages, gatewayModalities, type LiveModel, type SnapshotModel } from './model-catalog.ts';
 
 const snap = (slug: string, aliases: string[] = []): SnapshotModel => ({
   slug, name: slug, maker: 'DeepSeek', makerLogo: '/logos/catalog/deepseek.svg', description: 'from snapshot', aliases,
@@ -9,7 +9,7 @@ const snap = (slug: string, aliases: string[] = []): SnapshotModel => ({
 });
 const live = (publicModelId: string, description: string | null = null): LiveModel => ({
   publicModelId, providerModelId: 'x', displayName: `DB ${publicModelId}`, description, contextLength: 64, capabilities: [],
-  inputCreditsPer1m: 100, outputCreditsPer1m: 200, maker: 'DeepSeek',
+  inputCreditsPer1m: 100, outputCreditsPer1m: 200, maker: 'DeepSeek', poolVision: [],
   tokens7d: 5, hourly: [{ total: 2, errors: 1 }],
 });
 
@@ -30,4 +30,18 @@ test('buildCatalog lists database models only, enriched by exact snapshot matche
   assert.equal(byId['deepseek-v4'].description, 'from db');
   assert.deepEqual(byId['deepseek-v4'].input, ['text']);
   assert.equal(byId['deepseek-v4'].maxOutput, null);
+});
+
+test('modalities are what the gateway routes, not what the upstream model reads', () => {
+  const multi = { input: ['text', 'image', 'video', 'file', 'audio'] };
+  // video, file and audio parts are never routed; output is always text (chat completions)
+  assert.deepEqual(gatewayModalities(multi, true), { input: ['text', 'image'], output: ['text'] });
+  assert.deepEqual(gatewayModalities(multi, false), { input: ['text'], output: ['text'] });
+  assert.deepEqual(gatewayModalities({ input: ['text'] }, true), { input: ['text'], output: ['text'] });
+  assert.deepEqual(gatewayModalities(undefined, true), { input: ['text'], output: ['text'] });
+  // pool rows decide when present; legacy capabilities only deny with no-vision
+  assert.equal(gatewayAcceptsImages([], [false, false]), false);
+  assert.equal(gatewayAcceptsImages(['no-vision'], [false, true]), true);
+  assert.equal(gatewayAcceptsImages([], []), true);
+  assert.equal(gatewayAcceptsImages(['No-Vision'], []), false);
 });

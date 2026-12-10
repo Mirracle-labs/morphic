@@ -3,6 +3,7 @@
 // we do not route.
 import { eq, sql } from 'drizzle-orm';
 import { db, schema as s } from '@morphic/db';
+import { readyModelIds } from '@morphic/shared/model-readiness';
 import { memo } from './memo';
 import { SLOW_TTL_MS } from './refresh';
 import { logoForMaker, makerByPrefix, makerFromId } from './model-maker';
@@ -15,6 +16,9 @@ export interface PublicModel {
   maker: string;
   makerLogo: string | null;
   contextLength: number;
+  /** What Morphic bills, in credits per 1M tokens. */
+  inputCreditsPer1m: number;
+  outputCreditsPer1m: number;
 }
 
 export interface PublicModelList {
@@ -40,6 +44,8 @@ export const loadPublicModels = () =>
           providerModelId: s.models.providerModelId,
           name: s.models.displayName,
           contextLength: s.models.contextLength,
+          inputCreditsPer1m: s.models.inputCreditsPer1m,
+          outputCreditsPer1m: s.models.outputCreditsPer1m,
           modelId: s.models.id,
           providerId: s.models.providerId,
           fallbackProviderId: s.models.fallbackProviderId,
@@ -47,10 +53,18 @@ export const loadPublicModels = () =>
         .from(s.models)
         .where(eq(s.models.status, 'active')),
       db
-        .select({ modelId: s.modelProviderPool.modelId, providerId: s.modelProviderPool.providerId })
+        .select({ modelId: s.modelProviderPool.modelId, providerId: s.modelProviderPool.providerId, isEnabled: s.modelProviderPool.isEnabled })
         .from(s.modelProviderPool)
         .where(eq(s.modelProviderPool.isEnabled, true)),
-      db.select({ id: s.providers.id }).from(s.providers).where(eq(s.providers.status, 'active')),
+      db
+        .select({
+          id: s.providers.id,
+          status: s.providers.status,
+          encryptedCredentials: hasStoredCredentials,
+          credentialReference: s.providers.credentialReference,
+        })
+        .from(s.providers)
+        .where(eq(s.providers.status, 'active')),
     ]);
 
     const activeModelIds = new Set(rows.map((r) => r.modelId));
@@ -62,7 +76,10 @@ export const loadPublicModels = () =>
       ].filter((id): id is string => !!id && activeProviders.has(id)),
     );
 
+    // Only models the gateway can serve right now, the same "ready" count the dashboard shows.
+    const ready = readyModelIds(rows.map((r) => ({ ...r, id: r.modelId })), providers, pool);
     const models = rows
+      .filter((r) => ready.has(r.modelId))
       .sort((a, b) => a.name.localeCompare(b.name))
       .map((r) => {
         const snap = matchSnapshot({ publicModelId: r.id, providerModelId: r.providerModelId }, catalog);
@@ -73,6 +90,8 @@ export const loadPublicModels = () =>
           maker,
           makerLogo: snap?.makerLogo ?? makerByPrefix(r.id)?.logo ?? logoByMaker.get(maker.toLowerCase()) ?? logoForMaker(maker) ?? null,
           contextLength: r.contextLength,
+          inputCreditsPer1m: r.inputCreditsPer1m,
+          outputCreditsPer1m: r.outputCreditsPer1m,
         };
       });
     return { models, providerCount: serving.size };

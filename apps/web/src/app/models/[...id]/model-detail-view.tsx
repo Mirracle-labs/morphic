@@ -534,11 +534,11 @@ export function ModelDetailView({ detail, isLoggedIn }: { detail: ModelDetail; i
             </div>
             <div>
               <dt className="text-neutral-600">{en ? 'Input' : 'Input'}</dt>
-              <dd className="mt-1 font-medium text-neutral-950">{modalities(meta?.input)}</dd>
+              <dd className="mt-1 font-medium text-neutral-950">{modalities(detail.modalities?.input)}</dd>
             </div>
             <div>
               <dt className="text-neutral-600">{en ? 'Output' : 'Output'}</dt>
-              <dd className="mt-1 font-medium text-neutral-950">{modalities(meta?.output)}</dd>
+              <dd className="mt-1 font-medium text-neutral-950">{modalities(detail.modalities?.output)}</dd>
             </div>
             <div>
               <dt className="text-neutral-600">{en ? 'Context' : 'Konteks'}</dt>

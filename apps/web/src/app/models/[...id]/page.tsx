@@ -5,7 +5,7 @@ import { headers } from 'next/headers';
 import { getSessionSafe } from '@/lib/auth';
 import { cache } from 'react';
 import { loadModelDetail, type ModelDetail } from '@/lib/model-detail';
-import { matchSnapshot, type SnapshotModel } from '@/lib/model-catalog';
+import { gatewayAcceptsImages, gatewayModalities, matchSnapshot, type SnapshotModel } from '@/lib/model-catalog';
 import snapshot from '@/data/model-catalog.json';
 import { memo } from '@/lib/memo';
 import { AutoRefresh } from '@/components/AutoRefresh';
@@ -25,8 +25,10 @@ const catalog = snapshot.models as SnapshotModel[];
 async function loadAny(id: string): Promise<ModelDetail | null> {
   const live = await loadModelDetail(id);
   if (!live) return null;
-  const { providerModelId, ...detail } = live;
-  return { ...detail, meta: matchSnapshot({ publicModelId: id, providerModelId }, catalog) ?? null };
+  const { providerModelId, poolVision, ...detail } = live;
+  const meta = matchSnapshot({ publicModelId: id, providerModelId }, catalog) ?? null;
+  const modalities = gatewayModalities(meta ?? undefined, gatewayAcceptsImages(detail.model.capabilities, poolVision));
+  return { ...detail, meta, modalities };
 }
 
 // cache(): metadata and page share one load per request; memo: visitors share it for 5 min.

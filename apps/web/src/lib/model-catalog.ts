@@ -1,5 +1,8 @@
 // Public catalog = the active models in our database. The static snapshot (src/data/model-catalog.json,
-// see scripts/sync-model-catalog.mjs) only adds metadata we do not store: maker logo, modalities, max output.
+// see scripts/sync-model-catalog.mjs) only adds metadata we do not store: maker logo, max output, and which
+// modalities the model itself takes. What the gateway accepts narrows those (see gatewayModalities).
+import { isPoolEnabled } from '@morphic/shared/model-readiness';
+
 export interface SnapshotModel {
   slug: string;
   name: string;
@@ -28,6 +31,8 @@ export interface LiveModel {
   inputCreditsPer1m: number;
   outputCreditsPer1m: number;
   maker: string;
+  /** supports_vision of each enabled pool entry; empty when the model has no pool. */
+  poolVision: boolean[];
   tokens7d: number;
   hourly: { total: number; errors: number }[];
 }
@@ -50,6 +55,24 @@ export interface CatalogModel {
   hourly: { total: number; errors: number }[];
 }
 
+/**
+ * Whether the gateway forwards image parts for this model. Mirrors the router in apps/api: with an enabled
+ * pool, some entry must declare vision; otherwise the legacy capability list allows it unless it says no-vision.
+ */
+export function gatewayAcceptsImages(capabilities: string[], poolVision: boolean[]): boolean {
+  if (isPoolEnabled() && poolVision.length) return poolVision.some(Boolean);
+  return !capabilities.some((c) => c.toLowerCase() === 'no-vision');
+}
+
+/**
+ * What a request through Morphic can carry. The gateway serves chat completions only, so output is text.
+ * Input is text, plus images when both the model (per the snapshot) and its route take them. Video, audio
+ * and file parts are not routed, so they are never listed even when the upstream model reads them.
+ */
+export function gatewayModalities(snap: Pick<SnapshotModel, 'input'> | undefined, acceptsImages: boolean) {
+  return { input: acceptsImages && snap?.input.includes('image') ? ['text', 'image'] : ['text'], output: ['text'] };
+}
+
 const key = (s: string) => s.trim().toLowerCase();
 
 /** Exact matches only: slug, slug without the maker prefix, or a listed alias. */
@@ -66,13 +89,12 @@ export function buildCatalog(snapshot: SnapshotModel[], live: LiveModel[]): Cata
   return live.map((l) => {
     const snap = matchSnapshot(l, snapshot);
     return {
+      ...gatewayModalities(snap, gatewayAcceptsImages(l.capabilities, l.poolVision)),
       id: l.publicModelId,
       name: l.displayName,
       maker: snap?.maker ?? l.maker,
       makerLogo: snap?.makerLogo ?? logoByName.get(key(l.maker)) ?? null,
       description: l.description?.trim() || snap?.description || null,
-      input: snap?.input ?? ['text'],
-      output: snap?.output ?? ['text'],
       contextLength: l.contextLength,
       maxOutput: snap?.maxOutput ?? null,
       price: { input: l.inputCreditsPer1m, output: l.outputCreditsPer1m },

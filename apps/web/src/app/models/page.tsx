@@ -10,7 +10,8 @@ import Footer from '@/components/Footer';
 import { AutoRefresh } from '@/components/AutoRefresh';
 import { memo } from '@/lib/memo';
 import { makerFromId } from '@/lib/model-maker';
-import { joinNames, loadPublicModels, makersOf } from '@/lib/models-data';
+import { hasStoredCredentials, joinNames, loadPublicModels, makersOf } from '@/lib/models-data';
+import { readyModelIds } from '@morphic/shared/model-readiness';
 import { buildCatalog, type CatalogModel, type SnapshotModel } from '@/lib/model-catalog';
 import snapshot from '@/data/model-catalog.json';
 import { LIVE_TTL_MS } from '@/lib/refresh';
@@ -32,10 +33,12 @@ const HOURS = 24;
 
 /** Our active models with their real traffic: 7-day tokens and 24 hourly success buckets. */
 async function loadCatalog(): Promise<CatalogModel[]> {
-  const [models, volume, hourly] = await Promise.all([
+  const [models, pool, providers, volume, hourly] = await Promise.all([
     db
       .select({
         id: s.models.id,
+        providerId: s.models.providerId,
+        fallbackProviderId: s.models.fallbackProviderId,
         publicModelId: s.models.publicModelId,
         providerModelId: s.models.providerModelId,
         displayName: s.models.displayName,
@@ -48,6 +51,23 @@ async function loadCatalog(): Promise<CatalogModel[]> {
       .from(s.models)
       .innerJoin(s.providers, eq(s.models.providerId, s.providers.id))
       .where(eq(s.models.status, 'active')),
+    db
+      .select({
+        modelId: s.modelProviderPool.modelId,
+        providerId: s.modelProviderPool.providerId,
+        isEnabled: s.modelProviderPool.isEnabled,
+        supportsVision: s.modelProviderPool.supportsVision,
+      })
+      .from(s.modelProviderPool)
+      .where(eq(s.modelProviderPool.isEnabled, true)),
+    db
+      .select({
+        id: s.providers.id,
+        status: s.providers.status,
+        encryptedCredentials: hasStoredCredentials,
+        credentialReference: s.providers.credentialReference,
+      })
+      .from(s.providers),
     db
       .select({
         modelId: s.requestLogs.resolvedModelId,
@@ -69,6 +89,8 @@ async function loadCatalog(): Promise<CatalogModel[]> {
       .where(sql`${s.requestLogs.createdAt} > now() - interval '${sql.raw(String(HOURS))} hours'`)
       .groupBy(sql`1, 2`),
   ]);
+  const visionBy = new Map<string, boolean[]>();
+  for (const p of pool) visionBy.set(p.modelId, [...(visionBy.get(p.modelId) ?? []), p.supportsVision]);
   const tokensBy = new Map(volume.map((v) => [v.modelId, Number(v.tokens)]));
   const bucketsBy = new Map<string, { total: number; errors: number }[]>();
   for (const h of hourly) {
@@ -78,11 +100,14 @@ async function loadCatalog(): Promise<CatalogModel[]> {
     bucketsBy.set(h.modelId, buckets);
   }
 
+  // Only models the gateway can serve right now, so this count matches the dashboard's "ready".
+  const ready = readyModelIds(models, providers, pool);
   // Upstream providers stay on the server; the page only learns about the model.
-  const live = models.map(({ id, ...m }) => ({
+  const live = models.filter((m) => ready.has(m.id)).map(({ id, providerId: _p, fallbackProviderId: _f, ...m }) => ({
     ...m,
     capabilities: m.capabilities ?? [],
     maker: makerFromId(m.publicModelId),
+    poolVision: visionBy.get(id) ?? [],
     tokens7d: tokensBy.get(id) ?? 0,
     hourly: bucketsBy.get(id) ?? Array.from({ length: HOURS }, () => ({ total: 0, errors: 0 })),
   }));

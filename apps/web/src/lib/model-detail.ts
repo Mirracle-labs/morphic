@@ -45,6 +45,8 @@ export interface ModelDetail {
   related: { publicModelId: string; displayName: string; description: string | null; tokens7d: number; makerLogo?: string | null }[];
   /** Catalog snapshot entry for this model: maker, logos, modalities, upstream providers and list price. */
   meta?: SnapshotModel | null;
+  /** What a request through Morphic can carry for this model (see gatewayModalities). */
+  modalities?: { input: string[]; output: string[] };
 }
 
 // Output tokens over total request time, so TTFT is included: a conservative throughput.
@@ -78,7 +80,9 @@ const toBucket = (r: { at: string; total: number; errors: number; p50LatencyMs: 
 
 /** Everything the public model page shows; null when the id is unknown or inactive.
  *  providerModelId is server-only (catalog matching); the page strips it before rendering. */
-export async function loadModelDetail(publicModelId: string): Promise<(ModelDetail & { providerModelId: string }) | null> {
+export async function loadModelDetail(
+  publicModelId: string,
+): Promise<(ModelDetail & { providerModelId: string; poolVision: boolean[] }) | null> {
   const [row] = await db
     .select({
       id: s.models.id,
@@ -111,7 +115,7 @@ export async function loadModelDetail(publicModelId: string): Promise<(ModelDeta
       })
       .from(s.providers),
     db
-      .select({ providerId: s.modelProviderPool.providerId })
+      .select({ providerId: s.modelProviderPool.providerId, supportsVision: s.modelProviderPool.supportsVision })
       .from(s.modelProviderPool)
       .where(and(eq(s.modelProviderPool.modelId, row.id), eq(s.modelProviderPool.isEnabled, true))),
     bucketQuery(row.id, 'hour', '72 hours'),
@@ -160,5 +164,6 @@ export async function loadModelDetail(publicModelId: string): Promise<(ModelDeta
     // Caller narrows these to the same maker; the maker lives in the id, not a column.
     related: siblings.map((r) => ({ ...r, tokens7d: Number(r.tokens7d) })),
     providerModelId,
+    poolVision: pool.map((p) => p.supportsVision),
   };
 }
