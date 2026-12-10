@@ -7,7 +7,7 @@ import Link from 'next/link';
 import Image from 'next/image';
 import { usePathname } from 'next/navigation';
 import { useTranslation } from '@/lib/i18n';
-import { fmtTokens } from '@/lib/billing-format';
+import { fmtBalance, fmtTokens } from '@/lib/billing-format';
 import { LanguageToggle } from '@/components/LanguageToggle';
 import { SignOutButton } from '@/app/dashboard/sign-out';
 import GitHubIcon from '@/components/icons/GitHubIcon';
@@ -43,14 +43,17 @@ interface DashboardShellProps {
       image?: string | null;
     };
   };
+  /** Wallet credits, shown as money at the top-up rate. */
   balance: number;
+  /** Tokens left on active token packs. */
+  packTokens?: number;
   /** Resolved on the server from the DB role; only controls whether the link is shown.
    *  /admin itself is guarded by requireAdmin on every request. */
   isAdmin?: boolean;
   children: React.ReactNode;
 }
 
-export function DashboardShell({ session, balance, isAdmin = false, children }: DashboardShellProps) {
+export function DashboardShell({ session, balance, packTokens = 0, isAdmin = false, children }: DashboardShellProps) {
   const { t, locale } = useTranslation();
   const pathname = usePathname();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -234,6 +237,9 @@ export function DashboardShell({ session, balance, isAdmin = false, children }: 
 
   return (
     <div className="min-h-screen bg-neutral-100 text-neutral-900 font-body selection:bg-neutral-900 selection:text-white">
+      {/* On desktop the promo bar sticks with the header, so the sidebar below always starts at the same
+          offset and its height fills the screen exactly. On phones it scrolls away and only the header sticks. */}
+      <div className="contents lg:block lg:sticky lg:top-0 lg:z-30">
       {promoOpen && (
         <div className="relative flex items-center justify-center gap-2 px-12 py-2.5 lg:py-0 lg:h-10 bg-sky-50 border-b border-sky-100 text-sm text-neutral-900 text-center">
           <Gift className="hidden sm:block h-4 w-4 shrink-0 text-neutral-700" aria-hidden="true" />
@@ -322,7 +328,10 @@ export function DashboardShell({ session, balance, isAdmin = false, children }: 
             className={`inline-flex items-center gap-2 h-9 pl-3 pr-1 rounded-full bg-white border border-neutral-200 hover:border-neutral-300 transition-colors ${focusRing}`}
           >
             <span className="text-sm font-mono font-semibold text-neutral-950 tabular-nums">
-              <span suppressHydrationWarning>{fmtTokens(balance, locale === 'en')}</span>
+              <span suppressHydrationWarning>
+                {fmtBalance(balance, locale === 'en')}
+                {packTokens > 0 && ` + ${fmtTokens(packTokens, locale === 'en')}`}
+              </span>
             </span>
             <span
               suppressHydrationWarning
@@ -352,12 +361,13 @@ export function DashboardShell({ session, balance, isAdmin = false, children }: 
           </div>
         </div>
       </header>
+      </div>
 
       <div className="flex items-start">
         {/* Desktop Sidebar */}
         <aside
-          className={`hidden lg:flex w-60 shrink-0 flex-col sticky top-16 overflow-y-auto pt-2 pb-4 ${
-            promoOpen ? 'h-[calc(100dvh-6.5rem)]' : 'h-[calc(100dvh-4rem)]'
+          className={`hidden lg:flex w-60 shrink-0 flex-col sticky overflow-y-auto pt-2 pb-4 ${
+            promoOpen ? 'top-[6.5rem] h-[calc(100dvh-6.5rem)]' : 'top-16 h-[calc(100dvh-4rem)]'
           }`}
         >
           {sidebarContent}

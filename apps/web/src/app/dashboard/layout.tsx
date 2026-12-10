@@ -18,8 +18,8 @@ export default async function DashboardLayout({ children }: { children: React.Re
   // Balance and admin role are read in parallel; the role comes from the DB (users.role),
   // never from the session cookie, and a failed read simply hides the admin link.
   // Notifications load in the drawer itself, once per visit, instead of on every navigation.
-  // The navbar figure is wallet credits plus tokens left on active token packs, since bought
-  // token packs are entitlements and never touch the balances row.
+  // The navbar shows the wallet as money (as Overview and Billing do) plus tokens left on active
+  // token packs, which are entitlements and never touch the balances row.
   const [wallet, packTokens, isAdmin] = await Promise.all([
     // cache()d per request: the dashboard home and billing pages read the same row.
     getOwnBalance().then((b) => b.credits).catch((err) => {
@@ -32,13 +32,12 @@ export default async function DashboardLayout({ children }: { children: React.Re
     }),
     isCurrentUserAdmin().catch(() => false),
   ]);
-  const balance = wallet + packTokens;
 
   return (
     // Only what the shell renders crosses to the client; the session token must not reach the page.
     <DashboardShell
       session={{ user: { name: session.user.name, email: session.user.email, image: session.user.image ?? null } }}
-      balance={balance} isAdmin={isAdmin}>
+      balance={wallet} packTokens={packTokens} isAdmin={isAdmin}>
       {children}
     </DashboardShell>
   );
