@@ -400,6 +400,22 @@ Diperlukan sebelum menjalankan `pnpm --filter @morphic/api test`.
 ### 4.3 H2 — Setup lokal (HP), sekali saja
 
 1. Backup database lokal dan lulus uji restore (0.4). **Bootstrap mengosongkan lokal, termasuk `request_logs` lama.**
+
+   **Versi `pg_dump` dan `pg_restore` tidak boleh lebih lama dari server.** Bila server Postgres-nya lebih baru dari klien (misalnya server 18.7 di Termux dan `pg_dump` 15.18 di Debian), `pg_dump` berhenti dengan `aborting because of server version mismatch`. Jalankan backup dan uji restore dengan klien yang versinya sama atau lebih baru dari server (di Termux, biasanya dari shell Termux sendiri), atau pasang klien yang sesuai. Cek dengan `pg_dump --version` dan `psql -h 127.0.0.1 -d postgres -Atc "select version()"`.
+
+   Di Debian 12, repo bawaan hanya punya klien 15. Klien 18 tersedia dari repo resmi PostgreSQL (PGDG). Dengan cara ini, semua perintah bisa dijalankan dari shell Debian, termasuk saat server Postgres-nya berjalan di Termux:
+   ```bash
+   install -d /usr/share/postgresql-common/pgdg
+   curl -fsS -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+   echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt bookworm-pgdg main" > /etc/apt/sources.list.d/pgdg.list
+   apt-get update && apt-get install -y postgresql-client-18
+   ```
+   Cara ini berhasil di Debian 12 arm64 (proot di Termux), dengan klien 18.7.
+
+   Catatan uji restore:
+   - `morphic_app` tidak punya hak `CREATEDB`. Buat database uji sebagai superuser (`createdb -h 127.0.0.1 -U <superuser> -O morphic_app morphic_restore_test`), lalu restore sebagai `morphic_app`.
+   - Jalankan `pnpm db:parity --deep` dari folder repo, bukan dari folder backup. Perintah ini membandingkan `DATABASE_URL` (diisi URL database uji) dengan `DATABASE_URL_FALLBACK` dari `.env`. Tabel `request_logs` dan `sessions` tidak ikut dibandingkan.
+   - gpg gagal dengan `Invalid passphrase` bila passphrase kosong. Ulangi, dan isi passphrase.
 2. Migrasi database lokal sebagai owner:
    ```bash
    DATABASE_URL='<URL owner lokal>' pnpm db:migrate
@@ -411,13 +427,30 @@ Diperlukan sebelum menjalankan `pnpm --filter @morphic/api test`.
      GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO morphic_app;
    ```
    Tanpa ini, `pnpm db:mirror-verify` dan `pnpm db:switch-to-cold` (membaca lokal sebagai `morphic_app`) gagal dengan `42501 permission denied`.
+
+   **Langkah 3 dilewati bila `morphic_app` sendiri pemilik tabel**, yaitu bila migrasi selalu dijalankan sebagai `morphic_app`. Cek dengan `SELECT tableowner, count(*) FROM pg_tables WHERE schemaname = 'public' GROUP BY 1;`. Migrasi berikutnya juga harus dijalankan sebagai `morphic_app`. Bila dijalankan role lain, `GRANT` ini diperlukan.
 4. Tambahkan `DATABASE_URL_FALLBACK_ADMIN=<URL superuser lokal>` **hanya** di `.env` HP. Jangan pernah di Vercel.
+
+   URL ini harus menunjuk ke database lokal yang sama dengan `DATABASE_URL_FALLBACK` (host, port, dan nama database sama), tetapi memakai role superuser. Role ini hanya dipakai CLI mirror untuk membuat dan menghapus subscription. Jangan dipakai API.
+
+   **Bila Postgres lokal berjalan di Termux (Android):**
+   - Superuser-nya bukan `postgres`, melainkan user Termux (bentuknya `u0_aXXX`). Cek dengan `psql -h 127.0.0.1 -d postgres -c "select current_user"`.
+   - Bentuk URL, dengan asumsi login superuser lokal tanpa password (trust, hanya loopback). Cocokkan dengan pengaturan Anda:
+     ```env
+     DATABASE_URL_FALLBACK_ADMIN=postgresql://u0_aXXX@127.0.0.1:5432/morphic?sslmode=disable
+     ```
+   - `wal_level=replica` di lokal sudah cukup, karena `logical` hanya wajib di sisi Neon.
+   - Android bisa menghentikan Termux di latar belakang. Bila Postgres berhenti, replikasi ikut berhenti dan Neon menahan WAL. Cegah dengan `termux-wake-lock` dan pengecualian optimasi baterai untuk Termux. Cara ini belum diuji di sini.
 5. Migrasi kedua project Neon:
    ```bash
    pnpm db:migrate                               # Neon aktif
    DATABASE_URL='<Neon satunya>' pnpm db:migrate
    ```
    Bila gagal, lihat "Bila `pnpm db:migrate` gagal" di 4.8.
+
+   **Beri tanda kutip tunggal pada URL, dan awali baris dengan spasi.** URL Neon berisi `&channel_binding=require`. Tanpa tanda kutip, bash membaca `&` sebagai "jalankan di background". Akibatnya `db:migrate` berjalan dengan `DATABASE_URL` dari `.env` (Neon aktif), dan Neon satunya tidak tersentuh. Cek bahwa log menampilkan host yang dimaksud (`Applying migrations to <host> ...`). Spasi di awal baris mencegah URL berpassword masuk ke history bash, bila `HISTCONTROL` berisi `ignorespace`. Bila password terlanjur masuk ke history, ganti password role itu di Neon.
+
+   Bila sebuah tabel sudah ada tetapi migrasinya belum tercatat, `db:migrate` menampilkan NOTICE `relation "..." already exists, skipping` lalu mencatat migrasi itu. Ini terjadi pada `dsar_requests` di Neon cold.
 
 ### 4.4 H3 — Bootstrap pertama
 
@@ -432,6 +465,20 @@ Diperlukan sebelum menjalankan `pnpm --filter @morphic/api test`.
    pnpm db:mirror-verify
    ```
 
+**Yang hilang dari lokal saat bootstrap.** Bootstrap mengosongkan ke-26 tabel lalu menyalin ulang 22 tabel dari Neon aktif:
+- `request_logs`, `sessions`, `verifications` dan `job_leases` menjadi kosong di lokal.
+- Baris yang hanya ada di lokal juga hilang. Sync `legacy` hanya upsert, jadi baris yang sudah dihapus di Neon (misalnya model, paket, atau API key) tetap tertinggal di lokal. Log sync `legacy` menandainya sebagai `drifted=[tabel:Δ-N]`: Δ adalah jumlah di Neon dikurangi jumlah di lokal, jadi angka negatif berarti lokal lebih banyak.
+- Penjaga "lokal lebih baru" di bootstrap hanya memeriksa `users`, `credit_ledger` dan `usage_records`. Sebelum bootstrap, pastikan baris yang hanya ada di lokal memang boleh hilang. Isinya tetap ada di backup H2.
+- Selisih presisi timestamp (lokal `.294`, Neon `.294911`) berasal dari sync `legacy` dan tidak perlu dikhawatirkan. Bootstrap merapikannya.
+
+**Bila koneksi Node ke Neon timeout (`ETIMEDOUT`, IPv6 `ENETUNREACH`).** Bootstrap memakai endpoint direct Neon (tanpa `-pooler`). Node 24 hanya memberi 250 ms untuk tiap alamat IP, dan dari HP ke us-east-2 batas ini bisa terlewati. Naikkan batasnya dengan variabel environment:
+```bash
+NODE_OPTIONS=--network-family-autoselection-attempt-timeout=3000 pnpm db:mirror-bootstrap
+```
+Bootstrap pertama berjalan dengan pengaturan ini. Subscription-nya sendiri memakai libpq dari Postgres, jadi tidak terkena batas ini.
+
+Bootstrap meminta Anda mengetik host lokal (`127.0.0.1`) sebagai konfirmasi.
+
 ### 4.5 H4 — Nyalakan engine replication
 
 1. Pastikan alert ops Telegram masih masuk, karena health check mirror hanya melapor lewat Telegram. Cari alert terbaru di chat, atau tanyakan ke maintainer cara memicu alert uji.
@@ -440,12 +487,22 @@ Diperlukan sebelum menjalankan `pnpm --filter @morphic/api test`.
    DB_SYNC_ENGINE=replication
    DB_FAILOVER_ENABLED=false
    ```
-3. Start API. Log harus menampilkan kedua baris ini:
+3. **Bangun ulang API sebelum start.** Bila API dijalankan dari hasil build (`pnpm --filter @morphic/api start` memakai `dist/index.js`), `git pull` saja tidak mengubah kode yang berjalan:
+   ```bash
+   pnpm --filter @morphic/api build
+   ```
+   Cek bahwa `apps/api/dist/index.js` berwaktu baru. Build menjalankan `tsc --noEmit` lalu `tsup`, dan di perangkat dengan memori kecil bisa lambat atau gagal.
+4. Start API. Log harus menampilkan kedua baris ini:
    ```text
    [db-sync] startup ... engine=replication
    [db-sync] ok kind=replication trigger=boot
    ```
-4. Buat satu pembayaran uji kecil. Dalam beberapa detik, baris payment harus ada di lokal. Cek dengan `pnpm db:mirror-verify` saat situs sepi, atau cari barisnya berdasarkan ID.
+5. Buat satu pembayaran uji kecil. Dalam beberapa detik, baris payment harus ada di lokal. Cek dengan `pnpm db:mirror-verify` saat situs sepi, atau cari barisnya berdasarkan ID.
+
+Catatan H4:
+- Setelah bootstrap, log startup menampilkan `parity=CRITICAL driftedTables=4`. `CRITICAL` berarti tabel keuangan dan katalog cocok, tetapi ada tabel operasional yang berbeda. Kemungkinan besar keempat tabel itu adalah tabel yang tidak di-mirror (lihat H3). Ini belum dicek per tabel.
+- Saat pembayaran masuk, log menampilkan `[db-sync] skip kind=targeted reason=replication-engine`. Itu benar: data dibawa replikasi, bukan sync.
+- Jalankan API di tmux atau dengan process manager. Bila API berjalan di foreground sesi SSH, API ikut mati saat SSH putus.
 
 #### Rollback ke `legacy`
 
@@ -489,6 +546,55 @@ Untuk kembali ke `replication`: stop API, jalankan `pnpm db:mirror-bootstrap` (m
 
 ### 4.7 Pindah bulanan (Neon aktif → lokal → Neon cold)
 
+#### Penjelasan singkat
+
+Ada tiga database:
+
+```text
+ Neon A (aktif)  ──replikasi real-time──▶  Lokal (Postgres di HP / Termux)
+ Neon B (cold)      tidur, menunggu giliran
+```
+
+- **Neon aktif**: dipakai web (Vercel) dan API.
+- **Lokal**: salinan (mirror) Neon aktif. Setiap perubahan di Neon aktif sampai di lokal dalam hitungan detik.
+- **Neon cold**: project Neon kedua. Tidak dipakai sampai hari pindah.
+
+Kuota gratis satu project Neon tidak cukup untuk sebulan, jadi di tengah bulan (lihat 4.6) backend pindah ke Neon cold. `db:switch-to-cold` menyalin data **dari lokal** ke Neon cold, lalu mengarahkan mirror lokal ke Neon cold. Setelah itu, URL di HP dan Vercel ditukar.
+
+```text
+Sebelum:  Neon A (aktif) ──▶ Lokal          Neon B (cold)
+Sesudah:  Neon A (cold)        Lokal ◀── Neon B (aktif)
+```
+
+Bulan berikutnya, perannya bertukar lagi.
+
+**Hal yang wajib diingat:**
+1. **URL selalu diberi tanda kutip tunggal** (`DATABASE_URL='postgresql://...&channel_binding=require'`). Tanpa tanda kutip, bash memotong perintah di `&` dan perintahnya jalan ke database yang salah.
+2. **Awali baris yang berisi password dengan spasi**, supaya tidak tersimpan di history bash.
+3. Bila satu langkah gagal, **berhenti**. Jangan lompat ke langkah berikutnya.
+4. Jalankan API di tmux (misalnya `tmux new -s api`), dan jalankan perintah lain di window atau sesi SSH lain.
+5. Jangan start API dengan `DB_SYNC_ENGINE=legacy` selama mirror aktif.
+6. Semua perintah `pnpm` dijalankan dari folder repo.
+
+**Ringkasan hari pindah.** Rinciannya ada di M1–M7 di bawah. Situs dalam maintenance dari M2 sampai M7; lamanya belum pernah diukur.
+
+| Langkah | Yang dilakukan | Hasil yang harus terlihat |
+|---|---|---|
+| M1 (sehari sebelumnya) | `DATABASE_URL_COLD` di `.env` HP, lalu `pnpm db:switch-to-cold -- --prepare` | Selesai tanpa error. Situs tetap live |
+| M2 | Vercel: `MAINTENANCE_MODE=true`, lalu redeploy | Situs membalas 503 |
+| M3 | Stop API (Ctrl+C di tmux `api`) | API berhenti |
+| M4 | `pnpm db:switch-to-cold -- --dry-run`, lalu `pnpm db:switch-to-cold` | Tercetak `NEXT (manual):` |
+| M5 | Tukar URL di HP dan Vercel | Maintenance masih aktif |
+| M6 | Start API, lalu `pnpm db:mirror-verify` | Log menampilkan `ok kind=replication`, lalu `Verdict: MATCH` |
+| M7 | Matikan maintenance, lalu uji login, saldo, satu request API, dan satu checkout | Semua berhasil |
+
+**Istilah:**
+- **Subscription**: "langganan" di Postgres lokal yang menarik perubahan dari Neon. Namanya `morphic_mirror`.
+- **Slot**: penanda di Neon yang mengingat sampai mana lokal sudah membaca. Bila lokal mati lama, Neon terus menyimpan perubahan (WAL) untuk lokal, sehingga storage naik.
+- **CU-hour**: satuan kuota compute Neon. Compute 0.25 CU yang menyala 24 jam memakai 6 CU-hour.
+
+#### Langkah lengkap
+
 - **M1 (sehari sebelumnya, situs tetap live):**
   1. Tambahkan `DATABASE_URL_COLD=<cold>` **hanya** di `.env` HP.
   2. Siapkan Neon cold:
@@ -529,6 +635,8 @@ Untuk kembali ke `replication`: stop API, jalankan `pnpm db:mirror-bootstrap` (m
 4. Matikan maintenance.
 
 Database cold hanya berisi salinan, jadi boleh dibiarkan.
+
+`db:switch-to-cold` sudah memakai batas waktu koneksi 3 detik sendiri. Untuk `db:mirror-bootstrap` dan `db:mirror-verify`, bila koneksi ke Neon timeout, pakai `NODE_OPTIONS` seperti di H3.
 
 ### 4.8 Migrasi mulai sekarang
 

@@ -1,6 +1,6 @@
 # Plan: Logical Replication Mirror (Neon → Local) + Atomic COPY Switch (Local → Cold Neon)
 
-Status: gate H0 and Phases 0–7 done; Phase 8 H2–H5 (human only) are next · Written 2026-11-27 · Status updated 2026-11-30 · Replaces the Gemini draft and the earlier outbox version of this plan
+Status: gate H0 and Phases 0–7 done; Phase 8 H2–H4 done 2026-12-10, H5 next (human only) · Written 2026-11-27 · Status updated 2026-11-30 · Replaces the Gemini draft and the earlier outbox version of this plan
 
 This plan is written for an implementing agent (any model size). Follow it literally.
 When this plan and your own judgment disagree, follow the plan and report the disagreement.
@@ -149,7 +149,41 @@ When this plan and your own judgment disagree, follow the plan and report the di
         reproduced, and the manual SQL has not been run (the mirror tests' cleanup uses the same steps through
         `detachSubscription` and `dropSlotIfExists`).
       - Open: the Phase 8 H4 rollback line is unchanged.
+      - Second follow-up (2026-12-09, owner approved): after a read-only look at the VPS (Debian shell, Postgres 18.7 in Termux),
+        H2 and H4 in the doc gained three notes: `morphic_app` already owns the tables (so the `GRANT` step can be skipped),
+        the Termux form of `DATABASE_URL_FALLBACK_ADMIN` and its keep-alive risk, and a rebuild of `apps/api/dist` before the
+        restart (the VPS build dates from 2026-11-25). Not committed.
 - [ ] Production setup: Phase 8 H2–H5
+      - Session 2026-12-09/10 (owner ran or approved each step; recorded at the owner's request). H2, H3 and H4 done;
+        H5 open. The Phase 8 checkboxes are unchanged.
+      - H2: Postgres 18.7 client installed on the VPS Debian from PGDG (the Debian 12 client is 15.18 and `pg_dump` refused
+        server 18.7). Encrypted backup `~/backups/morphic-20261209-1451.dump.gpg` was restored into `morphic_restore_test`
+        (created by the Termux superuser, since `morphic_app` lacks CREATEDB); `db:parity --deep` gave MATCH, then the
+        test DB was dropped. Local migrate and GRANT skipped (24 migrations already applied; `morphic_app` owns every table).
+        The owner set `DATABASE_URL_FALLBACK_ADMIN` (Termux superuser) in `.env`; a read-only check showed that it and
+        `DATABASE_URL_FALLBACK` both point to `127.0.0.1:5432/morphic`. Both Neon projects migrated; the cold project
+        logged `dsar_requests already exists, skipping`, which means the table existed but its migration was not recorded.
+        An unquoted URL first sent the cold migrate to the active project (`&` in the URL); the cold password went into
+        shell history and the owner was advised to rotate it (not confirmed).
+      - H3: before the bootstrap, a read-only row audit (stdin script, no file on the VPS) found that no financial row
+        existed only on Local. Rows that existed only on Local (5 models, 6 packages, 4 model_provider_pool rows,
+        1 API key, 1 admin_audit_log row, old request_logs) were deleted on Neon; the `legacy` sync only upserts, so it
+        never removed them from Local. The owner approved losing them; they remain in the backup. Most rows that
+        differed only differed in timestamp precision (the `legacy` sync truncates microseconds). Node timed out on
+        the direct Neon endpoint
+        (250 ms happy-eyeballs per address), so bootstrap and verify ran with
+        `NODE_OPTIONS=--network-family-autoselection-attempt-timeout=3000`. Dry-run passed; bootstrap done
+        (audit `2026-12-09T16-32-37-974Z-mirror-bootstrap-00da13.json`); `db:mirror-verify` MATCH; subscription
+        enabled, 22 tables in state `r`.
+      - H4: API rebuilt on the VPS (28 s, `dist/index.js` dated 2026-12-09). Log shows `engine=replication`,
+        `failover=off` and `ok kind=replication trigger=boot lagBytes=0`; startup parity `CRITICAL driftedTables=4`
+        (probably the four tables that are not mirrored; not checked per table). The QRIS test payment `e2a304d7` is `paid`
+        on Local; `db:mirror-verify` MATCH while the API was running.
+      - Open: H5 (0.25 CU and the switch schedule); the API runs in the foreground of an SSH session, not in tmux;
+        streaming responses seemed to arrive all at once after the restart (cause not found; no change to the streaming
+        code between the old and new build); payment receipt email fails with Resend 403 (`not authorized to send emails
+        from morphic.cloud`); the Neon MCP in this environment is connected to another account, so logical replication
+        on the cold project was not checked.
 
 ### 0.1 Report format (end of every session)
 
