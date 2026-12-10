@@ -1,38 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-
-// ── In-Memory Edge Rate Limiter ─────────────────────────────
-// Map of IP -> { count, expiresAt }
-const ipRateLimitMap = new Map<string, { count: number; expiresAt: number }>();
-
-function cleanExpiredLimits(now: number) {
-  if (ipRateLimitMap.size > 2000) {
-    for (const [ip, entry] of ipRateLimitMap.entries()) {
-      if (entry.expiresAt <= now) {
-        ipRateLimitMap.delete(ip);
-      }
-    }
-  }
-}
-
-function checkEdgeRateLimit(ip: string, maxRequests: number, windowSeconds: number): boolean {
-  const now = Date.now();
-  cleanExpiredLimits(now);
-
-  const key = `${ip}:${Math.floor(now / (windowSeconds * 1000))}`;
-  const entry = ipRateLimitMap.get(key);
-
-  if (!entry || entry.expiresAt <= now) {
-    ipRateLimitMap.set(key, { count: 1, expiresAt: now + windowSeconds * 1000 });
-    return true;
-  }
-
-  if (entry.count >= maxRequests) {
-    return false;
-  }
-
-  entry.count += 1;
-  return true;
-}
+import { checkEdgeRateLimit } from '@/lib/edge-rate-limit';
 
 // ── Suspicious Scanner & Stress-Test Tools User-Agents ──────
 const BLOCKED_TOOLS_REGEX =
@@ -130,7 +97,7 @@ export function middleware(req: NextRequest) {
   // - General Pages / Actions: max 180 requests / minute per IP
   const isApiRoute = pathname.startsWith('/api');
   const maxAllowed = isApiRoute ? 60 : 180;
-  const isWithinLimit = checkEdgeRateLimit(clientIp, maxAllowed, 60);
+  const isWithinLimit = checkEdgeRateLimit(isApiRoute ? 'api' : 'page', clientIp, maxAllowed, 60);
 
   if (!isWithinLimit) {
     return new NextResponse(
