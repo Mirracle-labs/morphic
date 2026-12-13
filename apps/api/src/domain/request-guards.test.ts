@@ -4,6 +4,7 @@ import {
   rejectMultiplierParams,
   requestedOutputCap,
   unifyOutputCap,
+  clampOutputCap,
   stripMultiplierParams,
 } from './request-guards.js';
 
@@ -63,4 +64,13 @@ test('stripMultiplierParams deletes n and best_of while keeping other keys', () 
   assert.equal('best_of' in payload, false);
   assert.equal(payload.model, 'x');
   assert.equal(payload.temperature, 0.5);
+});
+
+test('clampOutputCap lowers output fields above the entry cap and leaves the rest', () => {
+  const body: Record<string, unknown> = { max_tokens: 16384, max_completion_tokens: 2000 };
+  clampOutputCap(body, 4096);
+  assert.deepEqual(body, { max_tokens: 4096, max_completion_tokens: 2000 });
+  const uncapped: Record<string, unknown> = { max_tokens: 16384 };
+  clampOutputCap(uncapped, null);
+  assert.equal(uncapped.max_tokens, 16384);
 });

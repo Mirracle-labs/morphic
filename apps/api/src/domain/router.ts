@@ -11,7 +11,7 @@ import {
   supportsRequiredToolChoice,
   type RequiredCapability,
 } from './provider-capabilities';
-import { stripMultiplierParams } from './request-guards';
+import { clampOutputCap, stripMultiplierParams } from './request-guards';
 
 export interface ResolvedRoute {
   providerName: string;
@@ -818,6 +818,9 @@ export class OpenAiCompatibleAdapter implements IAiProviderAdapter {
     const url = `${route.baseUrl.replace(/\/$/, '')}/chat/completions`;
     const payload: Record<string, unknown> = { ...body, model: route.providerModelId, stream };
     stripMultiplierParams(payload);
+    // Pool entry says the upstream rejects this field (Cohere 422s on it): drop it rather than fail the call.
+    if (!route.supportsParallelTools) delete payload.parallel_tool_calls;
+    clampOutputCap(payload, route.maxOutputTokens);
     // Ask for the final usage chunk so streamed requests bill real token counts, not estimates.
     if (stream) {
       const opts = typeof body.stream_options === 'object' && body.stream_options !== null ? body.stream_options : {};

@@ -43,6 +43,19 @@ export function unifyOutputCap<T extends Record<string, unknown>>(body: T): T {
   return { ...body, max_tokens: cap, max_completion_tokens: cap };
 }
 
+/**
+ * Lower max_tokens / max_completion_tokens to the pool entry's declared output cap. Clients such as opencode
+ * ask for a fixed 16K-32K; an upstream with a smaller cap (Cohere Command R+: 4096) answers 400 instead of
+ * capping, so the request fails on every attempt.
+ */
+export function clampOutputCap(payload: Record<string, unknown>, cap: number | null): void {
+  if (!cap || cap <= 0) return;
+  for (const field of ['max_tokens', 'max_completion_tokens'] as const) {
+    const value = positiveNumber(payload[field]);
+    if (value !== undefined && value > cap) payload[field] = cap;
+  }
+}
+
 /** Remove parameters that must never reach an upstream provider. */
 export function stripMultiplierParams(payload: Record<string, unknown>): void {
   delete payload.n;
