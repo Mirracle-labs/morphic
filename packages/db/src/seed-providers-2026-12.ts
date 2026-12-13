@@ -36,13 +36,6 @@ const PROVIDERS: { name: string; baseUrl: string; parallelTools?: false; models:
       { publicModelId: 'cohere/command-a', providerModelId: 'command-a-03-2025', displayName: 'Command A', description: 'Cohere 111B model for enterprise chat, tools and RAG.', contextLength: 256 * K, maxOutput: 8 * K, tier: 'thinking' },
       { publicModelId: 'cohere/command-a-reasoning', providerModelId: 'command-a-reasoning-08-2025', displayName: 'Command A Reasoning', description: 'Cohere reasoning model for multi-step and agentic tasks.', contextLength: 256 * K, maxOutput: 32 * K, reasoning: true, tier: 'thinking' },
       { publicModelId: 'cohere/command-a-vision', providerModelId: 'command-a-vision-07-2025', displayName: 'Command A Vision', description: 'Cohere model that reads images, charts and documents.', contextLength: 128 * K, maxOutput: 8 * K, vision: true, tier: 'thinking' },
-      { publicModelId: 'cohere/command-a-translate', providerModelId: 'command-a-translate-08-2025', displayName: 'Command A Translate', description: 'Cohere translation model across 23 languages.', contextLength: 8 * K, maxOutput: 8 * K, tier: 'flash' },
-      { publicModelId: 'cohere/command-r-plus', providerModelId: 'command-r-plus-08-2024', displayName: 'Command R+', description: 'Cohere RAG and tool-use model.', contextLength: 128 * K, maxOutput: 4 * K, tier: 'flash' },
-      { publicModelId: 'cohere/command-r', providerModelId: 'command-r-08-2024', displayName: 'Command R', description: 'Cohere model for RAG and chat at low cost.', contextLength: 128 * K, maxOutput: 4 * K, tier: 'flash' },
-      { publicModelId: 'cohere/command-r7b', providerModelId: 'command-r7b-12-2024', displayName: 'Command R7B', description: 'Small, fast Cohere model.', contextLength: 128 * K, maxOutput: 4 * K, tier: 'flash' },
-      { publicModelId: 'cohere/command-r7b-arabic', providerModelId: 'command-r7b-arabic-02-2025', displayName: 'Command R7B Arabic', description: 'Command R7B tuned for Arabic and English.', contextLength: 128 * K, maxOutput: 4 * K, tier: 'flash' },
-      { publicModelId: 'cohere/aya-expanse-32b', providerModelId: 'c4ai-aya-expanse-32b', displayName: 'Aya Expanse 32B', description: 'Cohere multilingual model across 23 languages.', contextLength: 128 * K, maxOutput: 4 * K, tier: 'flash' },
-      { publicModelId: 'cohere/aya-vision-32b', providerModelId: 'c4ai-aya-vision-32b', displayName: 'Aya Vision 32B', description: 'Cohere multilingual model that reads images.', contextLength: 16 * K, maxOutput: 4 * K, vision: true, tier: 'flash' },
     ],
   },
 ];
