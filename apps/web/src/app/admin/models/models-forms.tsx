@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { AlertTriangle, Check, Loader2, X } from 'lucide-react';
 import { saveModel, saveModelPoolEntry, type ModelActionResult } from '@/lib/admin-actions';
 import { useTranslation } from '@/lib/i18n';
+import { MODEL_TIERS } from '@morphic/shared/credits';
 
 export interface ProviderOption {
   id: string;
@@ -267,8 +268,26 @@ export function AddModelForm({ providers }: { providers: ProviderOption[] }) {
         </Field>
 
         <Field
+          label="Tier"
+          tip="frontier, thinking, or flash: bills at the tier's fixed price and ignores the credit fields below. Empty = priced per model."
+        >
+          <select
+            name="tier"
+            aria-label="Tier"
+            className="w-full px-3 py-2 text-xs rounded-xl border border-neutral-200 bg-neutral-50 text-neutral-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950 disabled:opacity-60"
+            disabled={isPending}
+            defaultValue=""
+          >
+            <option value="">Per model</option>
+            {MODEL_TIERS.map((t) => (
+              <option key={t} value={t}>{t}</option>
+            ))}
+          </select>
+        </Field>
+
+        <Field
           label="Input Credits / 1M"
-          tip="Credits charged per 1 million input (prompt) tokens."
+          tip="Credits charged per 1 million input (prompt) tokens. Required unless a tier is set."
         >
           <input
             name="inputCreditsPer1m"
@@ -279,7 +298,6 @@ export function AddModelForm({ providers }: { providers: ProviderOption[] }) {
             min={1}
             step={1}
             disabled={isPending}
-            required
           />
         </Field>
 
@@ -296,7 +314,6 @@ export function AddModelForm({ providers }: { providers: ProviderOption[] }) {
             min={1}
             step={1}
             disabled={isPending}
-            required
           />
         </Field>
 

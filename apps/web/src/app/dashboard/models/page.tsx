@@ -22,6 +22,7 @@ async function loadDashboardModels() {
           capabilities: s.models.capabilities,
           inputCreditsPer1m: s.models.inputCreditsPer1m,
           outputCreditsPer1m: s.models.outputCreditsPer1m,
+          tier: s.models.tier,
           circuitBreakerState: s.providers.circuitBreakerState,
           fallbackProviderId: s.models.fallbackProviderId,
         })

@@ -35,6 +35,7 @@ test('parseModelForm: trims strings, defaults status to active, deduplicates cap
     capabilities: ['coding', 'reasoning', 'chat'],
     inputCreditsPer1m: 100,
     outputCreditsPer1m: 300,
+    tier: null,
     status: 'active',
   });
 });
@@ -89,4 +90,18 @@ test('parseModelForm: returns Indonesian error messages when en=false', () => {
   const res = parseModelForm(form({ ...ok, providerId: 'bad' }), false);
   assert.ok('error' in res);
   assert.match(res.error, /\(kode: invalid_provider\)$/);
+});
+
+test('parseModelForm: tier sets both prices and skips typed credit fields', () => {
+  const r = parseModelForm(form({ ...ok, tier: 'flash', inputCreditsPer1m: '', outputCreditsPer1m: '' }));
+  assert.ok('values' in r);
+  assert.equal(r.values.tier, 'flash');
+  assert.equal(r.values.inputCreditsPer1m, 20_708_000);
+  assert.equal(r.values.outputCreditsPer1m, 62_120_000);
+});
+
+test('parseModelForm: empty tier needs typed prices; unknown tier rejected', () => {
+  assert.ok('values' in parseModelForm(form({ ...ok, tier: '' })));
+  assert.ok('error' in parseModelForm(form({ ...ok, tier: 'gold' })));
+  assert.ok('error' in parseModelForm(form({ ...ok, tier: '', inputCreditsPer1m: '' })));
 });

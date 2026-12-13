@@ -30,6 +30,7 @@ export default async function AdminModels() {
         providerCostInputPer1m: s.models.providerCostInputPer1m,
         providerCostOutputPer1m: s.models.providerCostOutputPer1m,
         status: s.models.status,
+        tier: s.models.tier,
         providerName: s.providers.name,
         fallbackProviderId: s.models.fallbackProviderId,
       })

@@ -4,6 +4,7 @@ import { useState, useTransition } from 'react';
 import { saveModel, deleteModel } from '@/lib/admin-actions';
 import { useTranslation } from '@/lib/i18n';
 import { indexText, useTableSearch } from '@/lib/table-search';
+import { MODEL_TIERS } from '@morphic/shared/credits';
 import { AlertTriangle, Check, Edit3, Loader2, Search, Trash2, X } from 'lucide-react';
 import { Field, ToastBanner } from './models-forms';
 
@@ -21,6 +22,7 @@ interface ModelRow {
   providerCostInputPer1m: number | null;
   providerCostOutputPer1m: number | null;
   status: string;
+  tier: string | null;
   /** Some provider on its route has a key (see lib/model-readiness) */
   ready: boolean;
   providerName: string;
@@ -159,7 +161,21 @@ function EditRow({ model, providers, onSaved, onCancel }: {
             />
           </Field>
 
-          <Field label="Input Credits / 1M" tip="Credits charged per 1M input (prompt) tokens.">
+          <Field label="Tier" tip="frontier, thinking, or flash: bills at the tier's fixed price and ignores the credit fields below. Empty = priced per model.">
+            <select
+              name="tier"
+              aria-label="Tier"
+              className="w-full px-3 py-2 text-xs rounded-xl border border-neutral-200 bg-white text-neutral-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950"
+              defaultValue={model.tier ?? ''}
+            >
+              <option value="">Per model</option>
+              {MODEL_TIERS.map((t) => (
+                <option key={t} value={t}>{t}</option>
+              ))}
+            </select>
+          </Field>
+
+          <Field label="Input Credits / 1M" tip="Credits charged per 1M input (prompt) tokens. Required unless a tier is set.">
             <input
               name="inputCreditsPer1m"
               aria-label="Input Credits per 1M"
@@ -167,11 +183,10 @@ function EditRow({ model, providers, onSaved, onCancel }: {
               type="number"
               defaultValue={model.inputCreditsPer1m}
               min={1}
-              required
             />
           </Field>
 
-          <Field label="Output Credits / 1M" tip="Credits charged per 1M output (completion) tokens.">
+          <Field label="Output Credits / 1M" tip="Credits charged per 1M output (completion) tokens. Required unless a tier is set.">
             <input
               name="outputCreditsPer1m"
               aria-label="Output Credits per 1M"
@@ -179,7 +194,6 @@ function EditRow({ model, providers, onSaved, onCancel }: {
               type="number"
               defaultValue={model.outputCreditsPer1m}
               min={1}
-              required
             />
           </Field>
 
