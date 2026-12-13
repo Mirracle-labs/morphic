@@ -455,7 +455,9 @@ ${sampleModels.map((m) => `        ${JSON.stringify(m.id)}: {\n          "name":
             language: 'cmd',
             menuPath: 'Command Prompt (CMD)',
             code: `set MORPHIC_API_KEY=mp-xxxxxxxxxxxxxxxxxxxx
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$env:MORPHIC_API_KEY='%MORPHIC_API_KEY%'; irm ${QUICKSTART_URL}/opencode.ps1 | iex"`,
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$env:MORPHIC_API_KEY='%MORPHIC_API_KEY%'; irm ${QUICKSTART_URL}/opencode.ps1 | iex"
+:: Sekali saja: model baru Morphic muncul otomatis tiap opencode dibuka
+opencode auth login ${QUICKSTART_URL.replace(/\/quickstart$/, '')}/windows`,
             extraFile: 'opencode.json (opsional)',
             extraLanguage: 'json',
             extraCode: config,
@@ -465,7 +467,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "$env:MORPHIC_API_KEY='%M
             language: 'powershell',
             menuPath: 'Windows PowerShell',
             code: `$env:MORPHIC_API_KEY = "mp-xxxxxxxxxxxxxxxxxxxx"
-irm ${QUICKSTART_URL}/opencode.ps1 | iex`,
+irm ${QUICKSTART_URL}/opencode.ps1 | iex
+# Sekali saja: model baru Morphic muncul otomatis tiap opencode dibuka
+opencode auth login ${QUICKSTART_URL.replace(/\/quickstart$/, '')}/windows`,
             extraFile: 'opencode.json (opsional)',
             extraLanguage: 'json',
             extraCode: config,
@@ -479,7 +483,9 @@ irm ${QUICKSTART_URL}/opencode.ps1 | iex`,
       language: 'bash',
       menuPath: os === 'macos' ? 'macOS Terminal → paste → opencode' : 'Linux Terminal → paste → opencode',
       code: `export MORPHIC_API_KEY=mp-xxxxxxxxxxxxxxxxxxxx
-curl -fsSL ${QUICKSTART_URL}/opencode.sh | bash`,
+curl -fsSL ${QUICKSTART_URL}/opencode.sh | bash
+# Sekali saja: model baru Morphic muncul otomatis tiap opencode dibuka
+opencode auth login ${QUICKSTART_URL.replace(/\/quickstart$/, '')}`,
       extraFile: 'opencode.json (opsional)',
       extraLanguage: 'json',
       extraCode: config,
