@@ -133,6 +133,7 @@ chmod 600 "$CONFIG"
 echo "OK opencode is connected to Morphic (${models.length} models)."
 echo "  Config: $CONFIG"
 echo "  Run: opencode   then pick a model with /models"
+echo "  New Morphic models: run once  opencode auth login \${BASE_URL%/v1}"
 `;
 
   return c.body(script, 200, {
@@ -220,6 +221,7 @@ ${modelsJson}
   Write-Host 'OK opencode is connected to Morphic (${models.length} models).' -ForegroundColor Green
   Write-Host "  Config: $Config"
   Write-Host '  Run: opencode   then pick a model with /models'
+  Write-Host "  New Morphic models: run once  opencode auth login $($BaseUrl -replace '/v1$','')/windows"
 }
 `;
 
