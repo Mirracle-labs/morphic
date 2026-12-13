@@ -169,6 +169,13 @@
       "when": 1794730442670,
       "tag": "0023_admin_created_at_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1797142594227,
+      "tag": "0024_model_tier",
+      "breakpoints": true
     }
   ]
 }

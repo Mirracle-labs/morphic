@@ -1,5 +1,7 @@
 // Validation for the admin model create/edit form. Pure so it can be unit tested.
 
+import { MODEL_TIERS, tierCreditsPer1m, type ModelTier } from '@morphic/shared/credits';
+
 export const MODEL_STATUSES = ['active', 'inactive', 'deprecated'] as const;
 export type ModelStatus = (typeof MODEL_STATUSES)[number];
 
@@ -16,6 +18,7 @@ export interface ParsedModelValues {
   capabilities: string[];
   inputCreditsPer1m: number;
   outputCreditsPer1m: number;
+  tier: ModelTier | null;
   status: ModelStatus;
   providerCostInputPer1m?: number | null;
   providerCostOutputPer1m?: number | null;
@@ -135,9 +138,21 @@ export function parseModelForm(
     };
   }
 
+  const rawTier = str('tier');
+  const tier = rawTier === '' ? null : MODEL_TIERS.find((t) => t === rawTier) ?? null;
+  if (rawTier !== '' && !tier) {
+    return {
+      error: en
+        ? 'Tier must be frontier, thinking, flash, or empty. (kode: invalid_input)'
+        : 'Tier harus frontier, thinking, flash, atau kosong. (kode: invalid_input)',
+    };
+  }
+  // A tier sets both prices, so typed prices are ignored when one is chosen.
+  const tierPricing = tier ? tierCreditsPer1m(tier) : null;
+
   const rawIn = str('inputCreditsPer1m');
-  const inputCreditsPer1m = rawIn === '' ? NaN : Number(rawIn);
-  if (!Number.isSafeInteger(inputCreditsPer1m) || inputCreditsPer1m < 1) {
+  const typedIn = rawIn === '' ? NaN : Number(rawIn);
+  if (!tierPricing && (!Number.isSafeInteger(typedIn) || typedIn < 1)) {
     return {
       error: en
         ? 'Input Credits / 1M must be a whole number of at least 1. (kode: invalid_input)'
@@ -146,8 +161,8 @@ export function parseModelForm(
   }
 
   const rawOut = str('outputCreditsPer1m');
-  const outputCreditsPer1m = rawOut === '' ? NaN : Number(rawOut);
-  if (!Number.isSafeInteger(outputCreditsPer1m) || outputCreditsPer1m < 1) {
+  const typedOut = rawOut === '' ? NaN : Number(rawOut);
+  if (!tierPricing && (!Number.isSafeInteger(typedOut) || typedOut < 1)) {
     return {
       error: en
         ? 'Output Credits / 1M must be a whole number of at least 1. (kode: invalid_input)'
@@ -173,8 +188,9 @@ export function parseModelForm(
     description: rawDescription || null,
     contextLength,
     capabilities,
-    inputCreditsPer1m,
-    outputCreditsPer1m,
+    inputCreditsPer1m: tierPricing?.inputCreditsPer1m ?? typedIn,
+    outputCreditsPer1m: tierPricing?.outputCreditsPer1m ?? typedOut,
+    tier,
     status,
   };
 

@@ -10,6 +10,7 @@ import { Download, Loader2, FileText } from 'lucide-react';
 import { TOKEN_PACK_HOURS, multiplier, packagePriceIdr, packagePriceUsdCents } from '@morphic/shared/credits';
 import { fmtBalance, fmtCompact, fmtDuration, fmtListPrice, fmtMultiplier, fmtPrice, fmtTokens, type BillingPackage, type PackageKind } from '@/lib/billing-format';
 import { ModelProviderLogo } from '@/components/ProviderLogos';
+import { TierCards } from '@/components/TierCards';
 import { getActivePassesPageAction, getLedgerExportPageAction, getLedgerPageAction, getPaymentsExportPageAction, getPaymentsPageAction } from '@/lib/actions';
 import { KeysetListPager, NumberedPager, useKeysetPages, useNumberedPages } from '../numbered-pages';
 
@@ -26,6 +27,8 @@ interface BillingViewProps {
   ledger: Awaited<ReturnType<typeof getLedgerPageAction>>;
   /** Real output multipliers of a few popular models, cheap to expensive. */
   showcase: { id: string; name: string; out: number }[];
+  /** Active models per tier; prices come from the shared tier table. */
+  tiers: { tier: string; models: { id: string; name: string }[] }[];
   /** An active model from the database, for the setup snippets shown after payment. */
   sampleModelId?: string | null;
   initialTab?: 'packages' | 'payments' | 'ledger';
@@ -55,6 +58,7 @@ export function BillingView({
   payments: initialPayments,
   ledger: initialLedger,
   showcase,
+  tiers,
   sampleModelId,
   initialTab = 'packages',
   initialPackageId,
@@ -255,6 +259,20 @@ export function BillingView({
               </div>
             )}
           </section>
+
+          {tiers.length > 0 && (
+            <section aria-labelledby="tiers-title" className="space-y-3">
+              <div>
+                <h2 id="tiers-title" suppressHydrationWarning className="text-base font-semibold text-neutral-950">
+                  {en ? 'Model tiers' : 'Kasta model'}
+                </h2>
+                <p suppressHydrationWarning className="text-xs text-neutral-600">
+                  {en ? 'Usage is paid from your credit balance. Every model in a tier costs the same credits per 1M tokens.' : 'Pemakaian dibayar dari saldo kredit. Semua model di satu kasta memakai kredit yang sama per 1 juta token.'}
+                </p>
+              </div>
+              <TierCards en={en} models={Object.fromEntries(tiers.map((t) => [t.tier, t.models.map((m) => m.name)]))} />
+            </section>
+          )}
 
           {tokenPacks.length > 0 && (
             <section aria-labelledby="packs-title" className="space-y-3">

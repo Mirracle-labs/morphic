@@ -168,6 +168,8 @@ export const models = pgTable(
     providerCostInputPer1m: bigint('provider_cost_input_per_1m', { mode: 'number' }),
     providerCostOutputPer1m: bigint('provider_cost_output_per_1m', { mode: 'number' }),
     status: text('status', { enum: ['active', 'inactive', 'deprecated'] }).notNull().default('active'),
+    // Null = priced per model. Set = bills at the tier's fixed price (see tierCreditsPer1m).
+    tier: text('tier', { enum: ['frontier', 'thinking', 'flash'] }),
     replacementModelAlias: text('replacement_model_alias'),
     // DEPRECATED (Pooling Phase 1B). Legacy single-fallback wiring, kept for one transition
     // period: it is read only when a model has zero enabled model_provider_pool rows (plan D2).

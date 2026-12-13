@@ -72,6 +72,26 @@ export const IDR_PER_USD = 18_100;
 export const IDR_PER_1M_BASE_TOKENS = 400;
 /** Pay-as-you-go balance top-up: Rp 1 buys this many credits (Rp 500/1M, dearer than packs). */
 export const BALANCE_CREDITS_PER_IDR = 2_000;
+/**
+ * Model tiers. Every model in a tier bills at the tier's fixed price. Rp per 1M tokens is the
+ * highest price among the tier's models in the price list (so no model in the tier sells below cost).
+ */
+export const MODEL_TIERS = ['frontier', 'thinking', 'flash'] as const;
+export type ModelTier = (typeof MODEL_TIERS)[number];
+export const TIER_PRICE_IDR_PER_1M: Record<ModelTier, { input: number; output: number }> = {
+  frontier: { input: 43_531, output: 223_535 },
+  thinking: { input: 21_177, output: 82_355 },
+  flash: { input: 10_354, output: 31_060 },
+};
+/** Tier price in credits per 1M tokens: Rp price × BALANCE_CREDITS_PER_IDR. */
+export function tierCreditsPer1m(tier: ModelTier): ModelPricing {
+  const p = TIER_PRICE_IDR_PER_1M[tier];
+  return {
+    inputCreditsPer1m: p.input * BALANCE_CREDITS_PER_IDR,
+    outputCreditsPer1m: p.output * BALANCE_CREDITS_PER_IDR,
+  };
+}
+
 /** Sell price over upstream cost. */
 export const PRICE_MARKUP = 1.3;
 /** Token packs expire this long after purchase unless the package sets its own duration. */

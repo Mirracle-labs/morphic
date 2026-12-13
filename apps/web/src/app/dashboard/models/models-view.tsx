@@ -8,7 +8,10 @@ import { useTranslation } from '@/lib/i18n';
 import { formatCredits, CHAT_COMPLETIONS_URL } from '@/lib/utils';
 import { fmtIdrPer1m, fmtMultiplier } from '@/lib/billing-format';
 import { Search, Terminal, Copy, Check } from 'lucide-react';
+import Link from 'next/link';
 import { ModelProviderLogo } from '@/components/ProviderLogos';
+import { TierCards } from '@/components/TierCards';
+import { MODEL_TIERS, type ModelTier } from '@morphic/shared/credits';
 
 export function ModelsView({ initialModels }: { initialModels: any[] }) {
   const { t, locale } = useTranslation();
@@ -71,6 +74,11 @@ export function ModelsView({ initialModels }: { initialModels: any[] }) {
             { id: 'unready', label: `Unready (${indexedModels.length - readyCount})` },
           ]
         : []),
+      // Tier tabs only for tiers that have a model, so no tab is empty.
+      ...MODEL_TIERS.filter((tier) => indexedModels.some((m) => m.tier === tier)).map((tier) => ({
+        id: `tier:${tier}`,
+        label: tier.charAt(0).toUpperCase() + tier.slice(1),
+      })),
       ...[...caps].sort().map((c) => ({ id: c, label: labels[c]?.[locale === 'en' ? 'en' : 'id'] ?? c })),
     ];
   }, [indexedModels, locale, t.dashboard.filterAllCap]);
@@ -84,11 +92,19 @@ export function ModelsView({ initialModels }: { initialModels: any[] }) {
         selectedCap === 'All' ||
         (selectedCap === 'ready' && m.ready !== false) ||
         (selectedCap === 'unready' && m.ready === false) ||
+        selectedCap === `tier:${m.tier}` ||
         m._lowerCaps.includes(selectedCap);
 
       return matchSearch && matchCap;
     });
   }, [indexedModels, deferredSearch, selectedCap]);
+
+  const en = locale === 'en';
+  const tierModels = useMemo(() => {
+    const out: Partial<Record<ModelTier, string[]>> = {};
+    for (const tier of MODEL_TIERS) out[tier] = initialModels.filter((m) => m.tier === tier && m.ready !== false).map((m) => m.displayName);
+    return out;
+  }, [initialModels]);
 
   const activeModel =
     filtered.find((m: any) => m.publicModelId === selectedModelId) ||
@@ -133,6 +149,28 @@ export function ModelsView({ initialModels }: { initialModels: any[] }) {
           />
         </div>
       </div>
+
+      <section aria-labelledby="tiers-title" className="space-y-3">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+          <div>
+            <h2 id="tiers-title" suppressHydrationWarning className="text-base font-semibold text-neutral-950">
+              {en ? 'Model tiers' : 'Kasta model'}
+            </h2>
+            <p suppressHydrationWarning className="text-xs text-neutral-600 max-w-2xl">
+              {en
+                ? 'Every call is paid from your credit balance at its tier price. Top up once, use any tier.'
+                : 'Setiap panggilan dibayar dari saldo kredit sesuai harga kastanya. Isi saldo sekali, pakai kasta mana saja.'}
+            </p>
+          </div>
+          <Link
+            href="/dashboard/billing"
+            className="inline-flex min-h-10 shrink-0 items-center justify-center rounded-xl bg-neutral-950 px-4 text-xs font-semibold text-white transition-colors hover:bg-neutral-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950 focus-visible:ring-offset-2"
+          >
+            <span suppressHydrationWarning>{en ? 'Top up credits' : 'Isi saldo kredit'}</span>
+          </Link>
+        </div>
+        <TierCards en={en} models={tierModels} />
+      </section>
 
       {/* Filter Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-2xl bg-white border border-neutral-200/90 shadow-2xs">
