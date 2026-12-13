@@ -17,7 +17,6 @@ const BASE_URL = 'https://proxy.gonkabroker.com/v1';
 // usd: upstream list price per 1M tokens (input = output), stored as provider cost for margin tracking.
 const MODELS: { publicModelId: string; providerModelId: string; displayName: string; description: string; contextLength: number; vision: boolean; tier: ModelTier; usd: number }[] = [
   { publicModelId: 'gonka/minimax-m2.7', providerModelId: 'MiniMaxAI/MiniMax-M2.7', displayName: 'MiniMax M2.7 (Gonka)', description: 'MiniMax agentic coding and tool-calling model.', contextLength: 200_000, vision: false, tier: 'flash', usd: 0.12 },
-  { publicModelId: 'gonka/deepseek-v4-flash', providerModelId: 'deepseek-ai/DeepSeek-V4-Flash-0731', displayName: 'DeepSeek V4 Flash (Gonka)', description: 'Fast DeepSeek model with 400K context.', contextLength: 400_000, vision: false, tier: 'flash', usd: 0.1 },
   { publicModelId: 'gonka/glm-5.3-flash', providerModelId: 'zai-org/GLM-5.3-Flash', displayName: 'GLM 5.3 Flash (Gonka)', description: 'Fast Z.ai GLM model with 400K context.', contextLength: 400_000, vision: false, tier: 'flash', usd: 0.1 },
 ];
 const MAX_OUTPUT = 16_384;
