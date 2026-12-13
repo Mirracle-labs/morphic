@@ -17,7 +17,6 @@ const BASE_URL = 'https://integrate.api.nvidia.com/v1';
 const MODELS: { publicModelId: string; providerModelId: string; displayName: string; description: string; contextLength: number; vision: boolean; tier: ModelTier }[] = [
   { publicModelId: 'nvidia/nemotron-3-ultra', providerModelId: 'nvidia/nemotron-3-ultra-550b-a55b', displayName: 'Nemotron 3 Ultra (NVIDIA)', description: 'Hybrid Mamba-Transformer MoE with 1M context for agentic reasoning, coding and tool calling.', contextLength: 1_000_000, vision: false, tier: 'thinking' },
   { publicModelId: 'nvidia/nemotron-3.5-super-vl', providerModelId: 'nvidia/nemotron-3.5-super-vl-120b-a12b', displayName: 'Nemotron 3.5 Super VL (NVIDIA)', description: 'Reasoning model for agentic, coding, tool-calling and multimodal work.', contextLength: 32_000, vision: true, tier: 'thinking' },
-  { publicModelId: 'nvidia/deepseek-v4.1-flash', providerModelId: 'deepseek-ai/deepseek-v4.1-flash', displayName: 'DeepSeek V4.1 Flash (NVIDIA)', description: '552B MoE with 8B active parameters and native multimodal input.', contextLength: 128_000, vision: true, tier: 'flash' },
   { publicModelId: 'nvidia/nemotron-3.5-lightning', providerModelId: 'nvidia/nemotron-3.5-lightning-30b-a3b', displayName: 'Nemotron 3.5 Lightning (NVIDIA)', description: 'Fast 30B A3B MoE model for specialized agentic tasks.', contextLength: 128_000, vision: false, tier: 'flash' },
 ];
 const MAX_OUTPUT = 16_384;
