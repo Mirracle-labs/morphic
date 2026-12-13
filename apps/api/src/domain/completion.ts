@@ -540,8 +540,15 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
 
     if (!res.ok) {
       // Internal only: status is never returned to the client.
-      console.warn('[gateway] upstream status', { requestId, status: res.status });
       const errText = await res.text().catch(() => '');
+      // Internal only. A 4xx message says which field the upstream refused (e.g. "parallel_tool_calls is not
+      // supported"); without it a 502 cannot be debugged. Capped short so it cannot carry a whole prompt.
+      console.warn('[gateway] upstream status', {
+        requestId,
+        provider: candidate.providerName,
+        status: res.status,
+        ...(res.status >= 400 && res.status < 500 ? { detail: errText.slice(0, 300) } : {}),
+      });
       const norm = normalizeUpstreamError(res.status, errText);
       return {
         ok: false,
