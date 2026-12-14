@@ -42,7 +42,7 @@ Internet ── 443 ──────► │ Server 1                     │
 > **Penting — availability:** Nginx **dan** Redis di Server 1 tetap **single point of failure**.
 > Dua server di ISP/daya yang sama menambah **kapasitas**, bukan **availability**.
 > Upgrade path: managed Redis (replikasi) dan/atau Cloudflare Tunnel dengan satu connector
-> per server. Detail audit: `docs/MULTI_NODE_AUDIT.md`.
+> per server. Detail audit: `docs/operations/MULTI_NODE_AUDIT.md`.
 
 ---
 
@@ -214,7 +214,7 @@ Catatan:
 - Reservation yang belum di-settle akan dirilis oleh sweep berikutnya (bisa di node lain).
 - Job yang terhenti setelah mengambil lease akan dijalankan ulang pada interval berikutnya (semua job idempotent).
 
-Rekomendasi (belum diimplementasikan, di luar scope Phase 2): handler `SIGTERM` yang menghentikan interval, `server.close()`, menunggu request in-flight (maksimal ~60 detik atau `UPSTREAM_TOTAL_TIMEOUT_MS`), lalu menutup koneksi Redis dan keluar. Atur timeout stop systemd/PM2/compose lebih besar dari `proxy_read_timeout` Nginx. Detail: `docs/MULTI_NODE_AUDIT.md` §4.
+Rekomendasi (belum diimplementasikan, di luar scope Phase 2): handler `SIGTERM` yang menghentikan interval, `server.close()`, menunggu request in-flight (maksimal ~60 detik atau `UPSTREAM_TOTAL_TIMEOUT_MS`), lalu menutup koneksi Redis dan keluar. Atur timeout stop systemd/PM2/compose lebih besar dari `proxy_read_timeout` Nginx. Detail: `docs/operations/MULTI_NODE_AUDIT.md` §4.
 
 ---
 
@@ -227,7 +227,7 @@ Baca bagian ini sebelum memindahkan Server 2 dari `backup` menjadi active-active
 - **`sweepStaleDuitkuPayments` bisa memanggil gateway dua kali.** Dua node yang tick bersamaan dapat sama-sama memanggil Duitku karena sweep ini tidak melakukan `claimPayment` lebih dulu. Efek database tetap sekali (idempotent), jadi ini redundant external call, bukan double-credit. Perbaikan memerlukan perubahan body job dan berada di luar scope Phase 2.
 - **Redis dan Nginx di Server 1 tetap SPOF.** Jika Server 1 mati, kedua node kehilangan Redis bersama dan Nginx tidak bisa meneruskan traffic. Dua server di ISP/power yang sama menambah kapasitas, bukan availability. Upgrade path: managed Redis dan/atau Cloudflare Tunnel dengan connector di tiap server.
 
-Detail lengkap: `docs/MULTI_NODE_AUDIT.md`.
+Detail lengkap: `docs/operations/MULTI_NODE_AUDIT.md`.
 
 ## 8. Checklist Sebelum Go-Live di VPS
 

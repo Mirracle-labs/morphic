@@ -17,7 +17,7 @@ services:
 
   # Local development defaults. In production Redis must listen on the private
   # link only (Tailscale/WireGuard), keep requirepass enabled, and be monitored
-  # for `evicted_keys == 0`. See DEPLOYMENT_VPS.md §4 and docs/MULTI_NODE_AUDIT.md.
+  # for `evicted_keys == 0`. See docs/operations/DEPLOYMENT_VPS.md §4 and docs/operations/MULTI_NODE_AUDIT.md.
   redis:
     image: redis:7-alpine
     environment:

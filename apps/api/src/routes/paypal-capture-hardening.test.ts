@@ -1,5 +1,5 @@
 /**
- * Phase 4 acceptance tests (AUDIT_BACKEND §11 — T6 + T7): capture-route hardening and
+ * Phase 4 acceptance tests: capture-route hardening and
  * strict order creation.
  *
  * Drives the real routes against the real DB. Only PayPal's OAuth, capture and order-lookup
@@ -12,7 +12,7 @@ import { app } from '../app';
 import { db, schema as s } from '@morphic/db';
 import { getBalance } from '@morphic/db/billing';
 import { eq } from 'drizzle-orm';
-import { centsToPaypalAmount, paypalAmountToCents, PAYPAL_AMOUNT_RE } from '../lib/paypal';
+import { centsToPaypalAmount, paypalAmountToCents, PAYPAL_AMOUNT_RE } from '../lib/payments/paypal';
 
 const ENV_KEYS = ['PAYPAL_CLIENT_ID', 'PAYPAL_CLIENT_SECRET', 'ALERT_WEBHOOK_URL'] as const;
 

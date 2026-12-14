@@ -1,6 +1,6 @@
 import { db, schema as s } from '@morphic/db';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
-import { sendOpsAlert } from './alert';
+import { sendOpsAlert } from '../alert';
 
 export type PaymentStatus =
   | 'pending'

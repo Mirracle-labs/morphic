@@ -6,14 +6,14 @@ owner.
 
 Scope: running two API processes (two VPS hosts behind one Nginx) against the
 same Neon database and one Redis. The companion infra/config changes live in
-`DEPLOYMENT_VPS.md`, `deploy/nginx/morphic-multi-node.conf.example`, and
+`docs/operations/DEPLOYMENT_VPS.md`, `deploy/nginx/morphic-multi-node.conf.example`, and
 `docker-compose.yml`.
 
 ---
 
 ## 1. Boot guard added by this phase
 
-`apps/api/src/lib/redis.ts` exports `redisRequirementError(env)`.
+`apps/api/src/lib/infra/redis.ts` exports `redisRequirementError(env)`.
 
 | `REQUIRE_REDIS` | `REDIS_URL` | Result |
 |---|---|---|
@@ -34,7 +34,7 @@ still fail open (plan D12).
 | State | Location | Shared backend? | Multi-node impact | Status |
 |---|---|---|---|---|
 | Rate-limit counters | `apps/api/src/ratelimit.ts` (`InMemoryRateLimitStore`) | Redis (`RedisRateLimitStore`) when `REDIS_URL` set; otherwise memory | Without Redis each node enforces its own RPM/limits ⇒ effective limit × node count. With Redis, shared. Fail-open during outage. | Guarded at boot by `REQUIRE_REDIS`; outage behavior unchanged (accepted, plan §11) |
-| Concurrency slots | `apps/api/src/lib/redis-store.ts` Lua `ACQUIRE_SCRIPT` | Redis; memory fallback | Without Redis each node admits its own max. With Redis shared and atomic. Slot TTL derives from `UPSTREAM_TOTAL_TIMEOUT_MS`. | Shared when Redis is up; fail-open |
+| Concurrency slots | `apps/api/src/lib/infra/redis-store.ts` Lua `ACQUIRE_SCRIPT` | Redis; memory fallback | Without Redis each node admits its own max. With Redis shared and atomic. Slot TTL derives from `UPSTREAM_TOTAL_TIMEOUT_MS`. | Shared when Redis is up; fail-open |
 | Circuit breaker state | `apps/api/src/domain/circuit-breaker.ts` (`CircuitStore`) | Redis hash; `createMemoryStore()` when `redis` is null | Per-node circuits without Redis ⇒ a provider can be open on node A and closed on node B. | Shared when Redis is up; fail-open |
 | Circuit open memo | `domain/circuit-breaker.ts` `openMemo` | **Process only**, max 2 s, open results only | A circuit opened on node A can keep serving on node B for ≤2 s. Stale-`false` is never cached. | Accepted (bounded, correctness-safe) |
 | Provider aggregate dedupe | `domain/circuit-breaker.ts` `lastWrittenAggregate` | Process only | Both nodes may write the same deterministic aggregate to `providers.circuit_breaker_state`; last write wins with an identical value. Extra DB writes only. | Accepted |
@@ -42,8 +42,8 @@ still fail open (plan D12).
 | Reasoning echo cache | `apps/api/src/domain/anthropic/reasoning-cache.ts` | **Process only**, bounded 512 entries / 15 min | A tool follow-up that lands on the other node loses the cached reasoning. For entries with `reasoning_echo_required=true`, the upstream may reject the turn (`reasoning_content must be passed back`) unless the client echoes reasoning itself. This is the one in-process cache with a user-visible failure mode. | **Not fixed.** Mitigations: sticky routing by API key at Nginx, move the cache to Redis, or keep `ANTHROPIC_ENABLED`/reasoning-echo entries on one node until then. |
 | Provider alert cooldown (`checkProviderHealth`) | `apps/api/src/lib/alert.ts` `lastAlertMap` | **Process only** | Both nodes can send the same "provider error rate" Telegram/webhook alert once per cooldown window ⇒ duplicate noise, no state damage. | Accepted for Phase 2; one job lease now means only one node runs the check per interval, so duplicates only occur on lease hiccups |
 | Provider problem cooldown (`alertProviderProblem`) | `lib/alert.ts` `providerProblemCooldowns` | Redis `SET NX PX`, memory fallback | Shared when Redis is up. Fallback is per process. | Shared when Redis is up |
-| Alert log throttle | `lib/redis-store.ts` `lastWarnAt` | Process only | Log noise only. | Accepted |
-| Job-lease in-flight guard | `apps/api/src/lib/job-lease.ts` `inFlight` | **Process only by design** | Prevents one node overlapping itself. Cross-node exclusion is the `job_leases` table. | Intended |
+| Alert log throttle | `lib/infra/redis-store.ts` `lastWarnAt` | Process only | Log noise only. | Accepted |
+| Job-lease in-flight guard | `apps/api/src/lib/infra/job-lease.ts` `inFlight` | **Process only by design** | Prevents one node overlapping itself. Cross-node exclusion is the `job_leases` table. | Intended |
 | PayPal reconcile guard | `apps/api/src/index.ts` `reconcileRunning` | Process only | Redundant with `runLeased`'s in-flight guard; harmless. | Intended |
 | Rate-limit/payment cooldown counters | `rateLimitStore` users (alerts, payment stuck alerts) | Redis / memory | Shared when Redis is up; otherwise duplicate per node. | Shared when Redis is up |
 
@@ -56,7 +56,7 @@ No other module-level mutable state was found that changes request correctness
 
 - No `ecosystem.config.js`, `pm2` dependency, `node:cluster`, or `cluster.fork`
   exists in the repository.
-- `PRD-n-SPEC.md` §"Process model" and `DEPLOYMENT_VPS.md` mention PM2 only as a
+- `PRD-n-SPEC.md` §"Process model" and `docs/operations/DEPLOYMENT_VPS.md` mention PM2 only as a
   process manager for a **single** Node process. `docker-compose.yml` runs one
   `api` container.
 - Phase 2's "two nodes" therefore means **two separate hosts/processes**, not
@@ -81,7 +81,7 @@ deploy, `systemctl restart`, PM2 reload, or container stop:
    (same residual risk as a client abort before headers, plan §11).
 3. A job interrupted after claiming its lease is abandoned; the next interval's
    winner re-runs it. This is safe **because** all five jobs are idempotent (see
-   the P13 audit in `docs/COMPAT_NOTES.md` §7.5).
+   the P13 audit in `docs/api/COMPAT_NOTES.md` §7.5).
 4. Redis/Neon sockets are closed by process exit; Neon transactions roll back.
 
 **Not fixed (outside Phase 2 allowlist).** Recommended follow-up:

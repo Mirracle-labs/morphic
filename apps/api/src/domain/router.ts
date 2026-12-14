@@ -4,7 +4,7 @@ import { resolveProviderCredentials } from '@morphic/shared/provider-crypto';
 import { isPoolEnabled } from '@morphic/shared/model-readiness';
 import { normalizeModelId } from '@morphic/shared/models';
 import { checkCircuit, getCircuitState } from './circuit-breaker';
-import { resolveUpstreamTotalTimeoutMs } from '../lib/redis-store';
+import { resolveUpstreamTotalTimeoutMs } from '../lib/infra/redis-store';
 import {
   legacyCapabilities,
   supportsRequiredCapabilities,

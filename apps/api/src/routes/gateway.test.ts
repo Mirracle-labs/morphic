@@ -1,5 +1,5 @@
 /**
- * Regression tests for the FIX_BE plan items (audit-folder/fix-plan/FIX_BE.md).
+ * Regression tests for earlier backend fixes.
  * Real DB via app.request; upstream providers are stubbed by swapping globalThis.fetch.
  */
 import { test } from 'node:test';
@@ -128,12 +128,13 @@ test('P2-04: spoofed X-Forwarded-For hops are ignored; CF-Connecting-IP wins onl
   const probe = new Hono();
   probe.get('/', (c) => c.text(getTrustedClientIp(c)));
   const ip = async (h: Record<string, string>) => (await probe.request('/', { headers: h })).text();
-  assert.equal(await ip({ 'x-forwarded-for': '6.6.6.6, 203.0.113.5' }), '203.0.113.5');
-  // No Cloudflare in front (the default): a client-sent CF-Connecting-IP is forgeable, so it is ignored.
-  assert.equal(await ip({ 'x-forwarded-for': '6.6.6.6', 'cf-connecting-ip': '198.51.100.7' }), '6.6.6.6');
   const prev = process.env.TRUST_CF_CONNECTING_IP;
-  process.env.TRUST_CF_CONNECTING_IP = '1';
+  delete process.env.TRUST_CF_CONNECTING_IP;
   try {
+    assert.equal(await ip({ 'x-forwarded-for': '6.6.6.6, 203.0.113.5' }), '203.0.113.5');
+    // No Cloudflare in front (the default): a client-sent CF-Connecting-IP is forgeable, so it is ignored.
+    assert.equal(await ip({ 'x-forwarded-for': '6.6.6.6', 'cf-connecting-ip': '198.51.100.7' }), '6.6.6.6');
+    process.env.TRUST_CF_CONNECTING_IP = '1';
     assert.equal(await ip({ 'x-forwarded-for': '6.6.6.6', 'cf-connecting-ip': '198.51.100.7' }), '198.51.100.7');
   } finally {
     if (prev === undefined) delete process.env.TRUST_CF_CONNECTING_IP;

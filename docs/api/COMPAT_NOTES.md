@@ -4,7 +4,7 @@ Implementation record for Protocol Phases 0–4 and Pooling Phases 0/0.5/1A–1F
 Last updated: 2026-10-23.
 
 Scope: inbound OpenAI/Anthropic compatibility for the Hono gateway (`apps/api`).
-Authoritative plans: `apps/api/plan-pooling-providers.md` (pooling), `apps/api/AGENTS.md` (protocol).
+Authoritative plans: `docs/api/plan-pooling-providers.md` (pooling), `apps/api/AGENTS.md` (protocol).
 
 ---
 
@@ -18,14 +18,14 @@ Authoritative plans: `apps/api/plan-pooling-providers.md` (pooling), `apps/api/A
 | `@hono/node-server` | **1.19.17** (range `^1.15.0`) |
 | Test runner | `node --test` via `tsx`, glob `src/**/*.test.ts` |
 | Claude Code CLI | 2.1.224 |
-| Test DB | Neon branch `ep-cold-voice-b4t6yp5x-pooler...`, database `neondb` |
+| Test DB | Neon test branch, database `neondb` |
 | Redis (tests) | unset → in-memory stores |
 
 ### `.env.test`
 
 - `ALLOW_TEST_DB_WRITE=1`, `NODE_ENV=test` ✅
 - `DATABASE_URL` → Neon test database (same branch as dev; contains no production data)
-- `TEST_DB_HOST_ALLOWLIST=ep-cold-voice-b4t6yp5x-pooler.c-6.us-east-2.aws.neon.tech` (required by `lib/test-guard.ts`; default allowlist is loopback only)
+- `TEST_DB_HOST_ALLOWLIST=<your-test-branch>.neon.tech` (required by `lib/test-guard.ts`; default allowlist is loopback only)
 - `TRUST_CF_CONNECTING_IP=1` — required by `gateway.test.ts` ("CF-Connecting-IP wins") and `paypal-reconcile.test.ts` ("webhook surface rate-limits a single IP"). Without it both fail; they are test-env expectations, not code bugs.
 
 `test-guard` still refuses `NODE_ENV=production` and any host not in the allowlist.
@@ -302,7 +302,7 @@ Deviations / observed:
 
 - **Attempt exhaustion keeps the Phase 2 mapping.** Two candidates that both return `500` produce `500 api_error`, not a literal `503`; `503` is the all-circuits-open / no-usable-candidate path. Phase 3's “all fail → 503” wording is therefore satisfied by the circuit path, not by attempt exhaustion. Owner decision if a literal 503 is required.
 - **`usage_records.provider_id` remains null.** `settle()` does not accept a provider id; `request_logs.served_provider_id` is the authoritative served-provider record. Fixing this needs `packages/db/src/billing.ts` (pooling-owned).
-- **Claude Code 20+ step E2E is still owner-run.** Part C of `docs/pooling-phase-1e-manual-testing.md` covers it.
+- **Claude Code 20+ step E2E is still owner-run.** Part C of `docs/api/pooling-phase-1e-manual-testing.md` covers it.
 
 Rollback: set `ANTHROPIC_ENABLED=false` to unmount the route, or revert `routes/anthropic.ts` and the new test.
 
@@ -360,7 +360,7 @@ Refusals:
 - `tool_choice: any` maps to `required` as before, then downgrades to `auto` only when `supportsRequiredToolChoice` is false (derived from `reasoning_echo_required`). This keeps the mapping unchanged for every other entry and for the OpenAI edge.
 - `max_tokens` clamps to `min(route.contextLength, route.maxOutputTokens)` when an output cap is declared.
 
-Single-node limitation: a restart or a different node loses the cache. Pooling Phase 2 audited this and did not fix it; sticky routing or a Redis-backed cache is the documented follow-up (see §7.5 and `docs/MULTI_NODE_AUDIT.md`).
+Single-node limitation: a restart or a different node loses the cache. Pooling Phase 2 audited this and did not fix it; sticky routing or a Redis-backed cache is the documented follow-up (see §7.5 and `docs/operations/MULTI_NODE_AUDIT.md`).
 
 Scope limits: the cache is consulted only by the Anthropic request translator. An OpenAI client that drops `reasoning_content` on a tool loop can still hit the upstream 400; wiring the same cache into the OpenAI edge is a separate decision. `supports_parallel_tools` and `usage_in_stream` are stored/returned but not enforced per request.
 
@@ -415,7 +415,7 @@ No job blocked rollout. See "Observed, not fixed" for the duplicate-gateway-call
 ### Job-lease design
 
 - Table `job_leases(job text primary key, last_run_at timestamptz not null)`, migration `0020_job_leases`; no seed.
-- `runLeased(jobName, intervalMs, fn)` in `apps/api/src/lib/job-lease.ts`:
+- `runLeased(jobName, intervalMs, fn)` in `apps/api/src/lib/infra/job-lease.ts`:
   - checks a per-process `Set` **before** claiming, so a locally overlapping tick cannot consume the lease;
   - claims with one statement and the **database clock**:
     ```sql
@@ -435,13 +435,13 @@ No job blocked rollout. See "Observed, not fixed" for the duplicate-gateway-call
 
 ### REQUIRE_REDIS (2B)
 
-- `redisRequirementError(env)` is a pure exported checker; `lib/redis.ts` calls it at module load and exits fatally when `REQUIRE_REDIS=true` and `REDIS_URL` is unset.
+- `redisRequirementError(env)` is a pure exported checker; `lib/infra/redis.ts` calls it at module load and exits fatally when `REQUIRE_REDIS=true` and `REDIS_URL` is unset.
 - Only the literal `true` enables it (same convention as `POOL_ENABLED`). Default false.
 - It does **not** make Redis HA: post-boot outages still fail open (D12).
 
 ### Multi-node audit (2B)
 
-Full inventory and action list: `docs/MULTI_NODE_AUDIT.md`. Summary:
+Full inventory and action list: `docs/operations/MULTI_NODE_AUDIT.md`. Summary:
 
 - Shared when Redis is up: rate-limit counters, concurrency slots, circuit state/trials, provider-problem alert cooldown, payment-stuck alert counters.
 - Per-process by design or accepted: job-lease in-flight Set, circuit open memo (≤2 s, open-only), router snapshot (30 s TTL), aggregate dedupe, log throttles, `reconcileRunning`.
@@ -452,7 +452,7 @@ Full inventory and action list: `docs/MULTI_NODE_AUDIT.md`. Summary:
 
 ### Infra and env (2C)
 
-- `DEPLOYMENT_VPS.md` — single-node block kept; two-node upstream, private link, Redis production config, env table, SPOF statement, checklist.
+- `docs/operations/DEPLOYMENT_VPS.md` — single-node block kept; two-node upstream, private link, Redis production config, env table, SPOF statement, checklist.
 - `deploy/nginx/morphic-multi-node.conf.example` — `least_conn`, Server 2 `backup`, `proxy_next_upstream error timeout` (no `non_idempotent`), `proxy_buffering off`, `proxy_read_timeout 330s` (= 300 s total + 30 s), `X-Forwarded-For $remote_addr`, `CF-Connecting-IP ""`.
 - `docker-compose.yml` — Redis service only (plus the matching `api.REDIS_URL`): `--maxmemory 32mb --maxmemory-policy allkeys-lru --save ""`, `requirepass` from `REDIS_PASSWORD` (local default `morphic`), loopback-only publish, authenticated healthcheck. Postgres untouched.
 - `.env.example` — `REDIS_PASSWORD`, `JOB_LEASE_ENABLED`, `REQUIRE_REDIS`.
@@ -471,7 +471,7 @@ Full inventory and action list: `docs/MULTI_NODE_AUDIT.md`. Summary:
 - **Duitku sweep can make redundant gateway calls.** Two nodes ticking together may both call Duitku because `sweepStaleDuitkuPayments` does not claim rows first. DB effects remain single (idempotent), so this is a redundant external call, not double-credit. Fixing it requires editing the job body and is outside Phase 2.
 - **Redis and Nginx on Server 1 remain SPOFs.** If Server 1 dies, both nodes lose shared Redis and Nginx stops forwarding traffic. Two servers on the same ISP/power add capacity, not availability. Upgrade path: managed Redis and/or Cloudflare Tunnel with a connector per server.
 
-Full detail: `docs/MULTI_NODE_AUDIT.md`.
+Full detail: `docs/operations/MULTI_NODE_AUDIT.md`.
 
 ### Verification (2026-10-23)
 
@@ -486,7 +486,7 @@ Full detail: `docs/MULTI_NODE_AUDIT.md`.
 | `pnpm test:web` | ✅ 25/25 |
 | Migration `0020_job_leases` on `.env.test` | ✅ applied; columns/PK verified by `job-lease.test.ts` |
 
-Phase 2 adds **14 tests**: 10 in `lib/job-lease.test.ts` (migration shape, two nodes 50 ms apart over 4 intervals, skip + succession, disabled mode, overlap guard, DB-clock vs local-clock skew, lease-error skip, window math, default, job-error reporting) and 4 in `lib/redis.test.ts`.
+Phase 2 adds **14 tests**: 10 in `lib/infra/job-lease.test.ts` (migration shape, two nodes 50 ms apart over 4 intervals, skip + succession, disabled mode, overlap guard, DB-clock vs local-clock skew, lease-error skip, window math, default, job-error reporting) and 4 in `lib/infra/redis.test.ts`.
 
 ### Observed, not fixed
 
@@ -558,7 +558,7 @@ Pooling Phase 2 delivered (full notes: §7.5):
 
 - `job_leases` table + migration `0020_job_leases`; all five background intervals wrapped in `runLeased` (DB clock, 0.8 × interval, per-process overlap guard, `JOB_LEASE_ENABLED`).
 - P13 audit: all five jobs are safe to run twice; no job body was rewritten.
-- `REQUIRE_REDIS` boot guard; multi-node state audit in `docs/MULTI_NODE_AUDIT.md`.
+- `REQUIRE_REDIS` boot guard; multi-node state audit in `docs/operations/MULTI_NODE_AUDIT.md`.
 - Two-node Nginx example, Redis production config, deployment/env docs.
 - Multi-node known limits: reasoning echo cache is per process; no graceful shutdown yet; Redis and Nginx on Server 1 are SPOFs.
 

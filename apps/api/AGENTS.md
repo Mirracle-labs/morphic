@@ -1,7 +1,6 @@
 # AGENTS.md — Morphic API Protocol Track
 
 Status: Protocol Phases 0–4, Pooling Phases 0/0.5/1A–1F, and Pooling Phase 2 (A/B/C, multi-server) complete. Pooling 1G is deferred until 1E runs in production. Protocol Phase 5 (native Anthropic) is not started.
-Repo: `/home/rose/projects/morphic`.
 Scope: inbound protocol compatibility for the Hono gateway.
 
 This file is the protocol-track contract. It does not replace the pooling plan.
@@ -10,9 +9,8 @@ This file is the protocol-track contract. It does not replace the pooling plan.
 
 Precedence:
 
-1. `apps/api/plan-pooling-providers.md` — authoritative for provider pool, candidate ordering, circuit breaker, failover, partial billing, SSE sanitizer, and `v1.ts` failover loop.
+1. `docs/api/plan-pooling-providers.md` — authoritative for provider pool, candidate ordering, circuit breaker, failover, partial billing, SSE sanitizer, and the `apps/api/src/domain/completion.ts` failover loop.
 2. `apps/api/AGENTS.md` (this file) — authoritative for inbound OpenAI/Anthropic protocol behavior, auth headers, model aliases, error envelopes, and translator logic.
-3. `docs/ai-harness-compatibility-guide.md` — reference only (9router patterns; not a spec).
 
 If the two plans conflict, **stop and ask**. Do not silently pick one.
 
@@ -20,9 +18,12 @@ If the two plans conflict, **stop and ask**. Do not silently pick one.
 
 - Hono 4.9 + `@hono/node-server`, pnpm monorepo, Drizzle/Postgres, Redis.
 - `apps/api/src/app.ts`: CORS, request-id, global error handler, route mounts.
-- `apps/api/src/routes/v1.ts`: `POST /v1/chat/completions`, `GET /v1/models`, shared `startCompletion`, SSE sanitizer + heartbeat, partial billing.
+- `apps/api/src/routes/v1.ts`: mounts `POST /v1/chat/completions`, `GET /v1/models` and `GET /v1/models/:id`, with authentication and rate limiting; the chat route also has a body limit.
+- `apps/api/src/handlers/v1.ts`: model list/detail and chat completions; the chat handler owns SSE forwarding, heartbeat, and streaming settlement-status selection.
+- `apps/api/src/domain/normalize.ts`: message normalization, called by the chat handler and the Anthropic request translator.
+- `apps/api/src/lib/sse-sanitize.ts`: removes provider identity from streamed chunks (OpenAI handler) and non-stream completion bodies (`domain/completion.ts`).
 - `apps/api/src/domain/router.ts`: routing snapshot + `createRoutePlan`, `OpenAiCompatibleAdapter`, Appendix B error normalization, TTFB/total timeouts.
-- `apps/api/src/domain/completion.ts`: shared resolve → reserve → failover → settle/log loop for OpenAI and Anthropic.
+- `apps/api/src/domain/completion.ts`: shared route resolution, reserve, failover, settlement, and logging flow for OpenAI and Anthropic.
 - `apps/api/src/middleware/auth.ts`: Bearer `mp-...` plus `x-api-key` on inference routes.
 - `packages/shared/src/types.ts`: lenient `chatCompletionRequestSchema`.
 - `packages/shared/src/models.ts`: hardcoded canonical models + aliases.
@@ -40,10 +41,10 @@ Remaining limitations: official DeepSeek/Qwen/Kimi provider matrix rows are stil
 
 Pooling Phase 2 (multi-server) shipped on 2026-10-23:
 
-- Background jobs now claim a `job_leases` row (migration `0020_job_leases`) through `lib/job-lease.ts`; `JOB_LEASE_ENABLED=false` is the single-node escape hatch. All five jobs were audited as idempotent (P13); no job body changed.
+- Background jobs now claim a `job_leases` row (migration `0020_job_leases`) through `lib/infra/job-lease.ts`; `JOB_LEASE_ENABLED=false` is the single-node escape hatch. All five jobs were audited as idempotent (P13); no job body changed.
 - `REQUIRE_REDIS=true` refuses to boot without `REDIS_URL`; default false.
-- Multi-node state inventory, pm2/shutdown findings and SPOFs: `docs/MULTI_NODE_AUDIT.md`; deployment steps: `DEPLOYMENT_VPS.md`; example Nginx: `deploy/nginx/morphic-multi-node.conf.example`.
-- Not fixed: the Phase 4 reasoning echo cache remains per process (sticky routing/Redis needed before routing `reasoning_echo_required` traffic to two nodes); no SIGTERM/drain handler yet; `sweepStaleDuitkuPayments` can make redundant gateway calls when two nodes tick together (DB effects remain single); Redis and Nginx on Server 1 remain SPOFs. Consolidated caveats: `DEPLOYMENT_VPS.md` §7 and `docs/COMPAT_NOTES.md` §7.5.
+- Multi-node state inventory, pm2/shutdown findings and SPOFs: `docs/operations/MULTI_NODE_AUDIT.md`; deployment steps: `docs/operations/DEPLOYMENT_VPS.md`; example Nginx: `deploy/nginx/morphic-multi-node.conf.example`.
+- Not fixed: the Phase 4 reasoning echo cache remains per process (sticky routing/Redis needed before routing `reasoning_echo_required` traffic to two nodes); no SIGTERM/drain handler yet; `sweepStaleDuitkuPayments` can make redundant gateway calls when two nodes tick together (DB effects remain single); Redis and Nginx on Server 1 remain SPOFs. Consolidated caveats: `docs/operations/DEPLOYMENT_VPS.md` §7 and `docs/api/COMPAT_NOTES.md` §7.5.
 
 ## 3. Locked decisions
 
@@ -95,7 +96,7 @@ Security invariants:
 
 ## 5. Track separation with the pooling plan
 
-`plan-pooling-providers.md` remains authoritative for pool, circuit breaker, failover, partial billing, SSE sanitizer, and `v1.ts` streaming/billing internals.
+`docs/api/plan-pooling-providers.md` remains authoritative for pool, circuit breaker, failover, partial billing, SSE sanitizer, and streaming/billing internals.
 
 This protocol track owns inbound protocol behavior. The pooling plan's §0.2 denylist applies to **pooling PRs only**; it does not override the protocol allowlist in §6. Conversely, protocol PRs must not change pool schema, circuit logic, or billing semantics.
 
@@ -144,7 +145,7 @@ Protocol must not modify:
 - `apps/api/src/lib/sse-sanitize.ts`
 - `apps/api/src/index.ts` (background jobs)
 - payment, webhook, session-auth, dashboard, catalog routes
-- `plan-pooling-providers.md`
+- `docs/api/plan-pooling-providers.md`
 
 ## 7. Phases
 
@@ -155,7 +156,7 @@ Protocol must not modify:
 - Confirm upstream capabilities per provider: tools, parallel tools, usage, reasoning, vision.
 - Confirm Claude Code version env behavior: `ANTHROPIC_BASE_URL` join and `ANTHROPIC_MODEL`.
 - Decide `ANTHROPIC_DEFAULT_MODEL` value.
-- Add `docs/COMPAT_NOTES.md` with `[VERIFY]` results (human-run).
+- Add `docs/api/COMPAT_NOTES.md` with `[VERIFY]` results (human-run).
 
 Exit: baseline green; decisions recorded; no code changes.
 
@@ -396,7 +397,7 @@ Do not implement now.
 | `ANTHROPIC_TOTAL_TIMEOUT_MS` | 180000 | `/v1/messages` |
 | `SSE_HEARTBEAT_MS` | 15000 | SSE |
 | `NORMALIZE_OPENAI` | true | OpenAI normalization |
-| `POOL_ENABLED` | false | pooling plan |
+| `POOL_ENABLED` | true | pooling plan |
 | `MAX_POOL_ATTEMPTS` | 3 | pooling plan |
 | `PARTIAL_BILLING_UPSTREAM_BREAK` | charge | pooling plan |
 | `REASONING_ECHO_TTL_MS` | 900000 | Phase 4 reasoning cache |
@@ -442,14 +443,14 @@ curl -N http://localhost:8787/v1/messages ...
 
 ## 11. `[VERIFY]` before coding against it
 
-- Each provider’s tool/parallel-tool/usage/reasoning/vision behavior. ZenMux/DeepSeek verified in `docs/COMPAT_NOTES.md` §4; official DeepSeek/Qwen/Kimi rows remain PENDING.
+- Each provider’s tool/parallel-tool/usage/reasoning/vision behavior. ZenMux/DeepSeek verified in `docs/api/COMPAT_NOTES.md` §4; official DeepSeek/Qwen/Kimi rows remain PENDING.
 - Reasoning echo per official provider. The code path is implemented and covered by tests; only ZenMux/DeepSeek has real evidence (`reasoning_echo_required` must be set manually). PENDING for GLM/Kimi/MiniMax.
 - DeepSeek `/anthropic` field compatibility (only if Phase 5).
 - Claude Code `ANTHROPIC_BASE_URL` join and `ANTHROPIC_MODEL` behavior for the target version.
 - p95 turn duration to tune 180 s.
 - Real memory impact of 32 MB × concurrency.
 
-Record results in `docs/COMPAT_NOTES.md` before coding.
+Record results in `docs/api/COMPAT_NOTES.md` before coding.
 
 ## 12. What not to do
 

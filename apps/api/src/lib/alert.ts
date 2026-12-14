@@ -1,7 +1,7 @@
 import { db, schema as s } from '@morphic/db';
 import { gte, sql } from 'drizzle-orm';
 import { rateLimitStore } from '../ratelimit';
-import { redis } from './redis';
+import { redis } from './infra/redis';
 
 export interface ProviderHealth {
   providerName: string;

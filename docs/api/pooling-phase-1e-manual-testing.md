@@ -81,7 +81,7 @@ You need at least two rows with `is_enabled = true`, `provider_status = 'active'
 ## B2. Apply migrations and seed the pool
 
 ```bash
-cd /home/rose/projects/morphic
+cd <repo-root>
 
 # Point this at the STAGING database, not production.
 export DATABASE_URL='<staging-database-url>'

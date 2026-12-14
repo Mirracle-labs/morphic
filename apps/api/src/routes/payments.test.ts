@@ -11,7 +11,7 @@ import {
   assertDuitkuConfig,
   DUITKU_PRIMARY_PAYMENT_METHOD,
   DUITKU_BACKUP_PAYMENT_METHOD,
-} from '../lib/duitku';
+} from '../lib/payments/duitku';
 import { ALLOWED_DUITKU_PAYMENT_METHODS } from '../handlers/payments';
 import { eq } from 'drizzle-orm';
 import { IDR_PER_USD } from '@morphic/shared/credits';
@@ -783,7 +783,7 @@ test('PayPal capture rejects payment on amount or currency mismatch', { timeout:
 
 test('Gift card: paid gift mints a single-use code instead of crediting the buyer; refund freezes it', async () => {
   const { processPaymentSuccess } = await import('@morphic/db/billing');
-  const { transitionPayment } = await import('../lib/payment-state');
+  const { transitionPayment } = await import('../lib/payments/payment-state');
   const runId = Date.now();
 
   const [user] = await db

@@ -1,5 +1,5 @@
 import { sanitizeErrorForLog, type DatabaseParityReport, type DatabaseSyncReport } from '@morphic/db';
-import { sendOpsAlert } from './alert';
+import { sendOpsAlert } from '../alert';
 
 export interface SyncLogger {
   info(message: string): void;
