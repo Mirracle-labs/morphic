@@ -22,6 +22,7 @@ import {
   retryAfterSeconds,
   startCompletion,
   type CompletionFailure,
+  type CompletionRefusal,
 } from '../domain/completion';
 import { translateAnthropicRequest } from '../domain/anthropic/request';
 import { translateAnthropicResponse } from '../domain/anthropic/response';
@@ -95,7 +96,8 @@ function refusalStatus(
     | 'provider_not_configured'
     | 'provider_unavailable'
     | 'unsupported_capability'
-    | 'insufficient_credits',
+    | 'insufficient_credits'
+    | 'in_flight_budget_exhausted',
 ) {
   switch (reason) {
     case 'model_not_found':
@@ -108,6 +110,9 @@ function refusalStatus(
       };
     case 'provider_unavailable':
       return { status: 503 as const, type: 'api_error' as const, message: 'provider unavailable' };
+    case 'insufficient_credits':
+    case 'in_flight_budget_exhausted':
+      return { status: 402 as const, type: 'invalid_request_error' as const, message: 'insufficient credits' };
     case 'routing_unavailable':
     case 'provider_not_configured':
       return { status: 503 as const, type: 'api_error' as const, message: 'provider not configured' };
@@ -239,6 +244,9 @@ anthropic.post('/messages', async (c) => {
       if (result.reason === 'provider_unavailable') {
         c.header('Retry-After', String(retryAfterSeconds(result.retryAfterMs)));
       }
+      if (result.reason === 'in_flight_budget_exhausted') {
+        c.header('Retry-After', String(result.retryAfterSeconds ?? 5));
+      }
       // The capability message is safe (it names only what the request asked
       // for, never a provider), and is more useful than the generic mapping.
       const mapped = refusalStatus(result.reason);
@@ -246,7 +254,11 @@ anthropic.post('/messages', async (c) => {
         c,
         mapped.status as ContentfulStatusCode,
         mapped.type,
-        result.reason === 'unsupported_capability' ? result.message : mapped.message,
+        result.reason === 'unsupported_capability' ||
+          result.reason === 'insufficient_credits' ||
+          result.reason === 'in_flight_budget_exhausted'
+          ? result.message
+          : mapped.message,
       );
     }
     if (result.kind === 'failure') {
@@ -272,6 +284,7 @@ anthropic.post('/messages', async (c) => {
         let clientGone = false;
         let upstreamBroke = false;
         let upstreamErrorPayload = false;
+        let reserveRefusal: CompletionRefusal | null = null;
         if (c.req.raw.signal.aborted || stream.aborted) clientGone = true;
         stream.onAbort(() => {
           clientGone = true;
@@ -294,6 +307,12 @@ anthropic.post('/messages', async (c) => {
           if (stream.aborted) clientGone = true;
           heartbeat.touch();
         };
+        const writeStreamFailure = (refusal: CompletionRefusal | null) =>
+          write(
+            refusal
+              ? translator.fail('invalid_request_error', refusal.message)
+              : translator.fail(),
+          );
 
         try {
           await write(translator.start());
@@ -327,7 +346,8 @@ anthropic.post('/messages', async (c) => {
             await reader.cancel().catch(() => {});
           } else if (upstreamBroke) {
             // A socket that died mid-stream never reaches a valid message_stop.
-            await write(translator.fail());
+            reserveRefusal = await result.reserveRefusal();
+            await writeStreamFailure(reserveRefusal);
           } else if (upstreamErrorPayload) {
             // Sanitized Anthropic error event; never forward upstream text or [DONE].
             await write(translator.fail());
@@ -351,7 +371,8 @@ anthropic.post('/messages', async (c) => {
           if (!clientGone && !translator.done) {
             upstreamBroke = true;
             // Sanitized error event; never forward upstream text or [DONE].
-            await write(translator.fail());
+            reserveRefusal = await result.reserveRefusal();
+            await writeStreamFailure(reserveRefusal);
           }
         } finally {
           heartbeat.stop();
@@ -375,6 +396,9 @@ anthropic.post('/messages', async (c) => {
         if (clientGone) {
           status = 'partial';
           streamErrorType = 'client_disconnected';
+        } else if (reserveRefusal) {
+          status = 'error';
+          streamErrorType = reserveRefusal.reason;
         } else if (upstreamErrorPayload) {
           status = 'error';
           streamErrorType = 'invalid_upstream_response';

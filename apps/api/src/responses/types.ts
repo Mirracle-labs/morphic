@@ -82,6 +82,7 @@ export interface ChatChunkToolCall {
 }
 export interface ChatChunk {
   model?: string;
+  error?: { code?: string; message?: string; type?: string };
   choices?: {
     delta?: { content?: string | null; tool_calls?: ChatChunkToolCall[] };
     finish_reason?: string | null;

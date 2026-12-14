@@ -3,7 +3,7 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { streamSSE } from 'hono/streaming';
 import { chatCompletionRequestSchema } from '@morphic/shared/types';
 import { estimatePromptTokens } from '@morphic/shared/credits';
-import { finalizeLater, startCompletion, retryAfterSeconds } from '../domain/completion';
+import { finalizeLater, startCompletion, retryAfterSeconds, type CompletionRefusal } from '../domain/completion';
 import { routableModelIds } from '../domain/router';
 import { logRequest } from '../middleware/logger';
 import { appFromRequest } from '../lib/app-attribution';
@@ -361,53 +361,63 @@ export async function handleChatCompletions(c: Context): Promise<Response> {
   });
 
   if (result.kind === 'refusal') {
-    if (result.reason === 'model_not_found') {
-      return c.json(
-        { error: { message: result.message, type: 'invalid_request_error', code: 'model_not_found' } },
-        404,
-      );
-    }
-    if (result.reason === 'routing_unavailable') {
-      return c.json(
-        { error: { message: 'routing unavailable', type: 'server_error', code: 'routing_unavailable' } },
-        503,
-      );
-    }
-    if (result.reason === 'unsupported_capability') {
-      return c.json(
-        {
-          error: {
-            message: result.message,
-            type: 'invalid_request_error',
-            code: 'unsupported_capability',
+    switch (result.reason) {
+      case 'model_not_found':
+        return c.json(
+          { error: { message: result.message, type: 'invalid_request_error', code: 'model_not_found' } },
+          404,
+        );
+      case 'routing_unavailable':
+        return c.json(
+          { error: { message: 'routing unavailable', type: 'server_error', code: 'routing_unavailable' } },
+          503,
+        );
+      case 'unsupported_capability':
+        return c.json(
+          {
+            error: {
+              message: result.message,
+              type: 'invalid_request_error',
+              code: 'unsupported_capability',
+            },
           },
-        },
-        400,
-      );
-    }
-    if (result.reason === 'provider_not_configured') {
-      return c.json(
-        {
-          error: {
-            message: 'provider credential not configured',
-            type: 'server_error',
-            code: 'provider_not_configured',
+          400,
+        );
+      case 'provider_not_configured':
+        return c.json(
+          {
+            error: {
+              message: 'provider credential not configured',
+              type: 'server_error',
+              code: 'provider_not_configured',
+            },
           },
-        },
-        503,
-      );
+          503,
+        );
+      case 'provider_unavailable':
+        c.header('Retry-After', String(retryAfterSeconds(result.retryAfterMs)));
+        return c.json(
+          { error: { message: 'provider unavailable', type: 'server_error', code: 'provider_unavailable' } },
+          503,
+        );
+      case 'insufficient_credits':
+      case 'in_flight_budget_exhausted':
+        if (result.retryAfterSeconds != null) c.header('Retry-After', String(result.retryAfterSeconds));
+        return c.json(
+          {
+            error: {
+              message: result.message,
+              type: 'insufficient_credits',
+              code: result.reason,
+            },
+          },
+          402,
+        );
+      default: {
+        const exhaustiveReason: never = result.reason;
+        return exhaustiveReason;
+      }
     }
-    if (result.reason === 'provider_unavailable') {
-      c.header('Retry-After', String(retryAfterSeconds(result.retryAfterMs)));
-      return c.json(
-        { error: { message: 'provider unavailable', type: 'server_error', code: 'provider_unavailable' } },
-        503,
-      );
-    }
-    return c.json(
-      { error: { message: result.message, type: 'insufficient_credits', code: 'insufficient_credits' } },
-      402,
-    );
   }
 
   if (result.kind === 'failure') {
@@ -473,6 +483,20 @@ export async function handleChatCompletions(c: Context): Promise<Response> {
         if (stream.aborted) clientGone = true;
         heartbeat.touch();
       };
+      const writeStreamFailure = (refusal: CompletionRefusal | null) =>
+        writeUpstream(
+          finalizer.fail(
+            refusal
+              ? {
+                  error: {
+                    message: refusal.message,
+                    type: 'insufficient_credits',
+                    code: refusal.reason,
+                  },
+                }
+              : undefined,
+          ),
+        );
       const billing: {
         usage: { prompt_tokens?: number; completion_tokens?: number } | null;
         lastKnownCompletionTokens: number;
@@ -480,6 +504,7 @@ export async function handleChatCompletions(c: Context): Promise<Response> {
       } = { usage: null, lastKnownCompletionTokens: 0, completionText: '' };
       let validChunks = 0;
       let errorPayloadSeen = false;
+      let reserveRefusal: CompletionRefusal | null = null;
 
       const sanitizer = createSseSanitizer({
         publicModel: body.model,
@@ -545,7 +570,8 @@ export async function handleChatCompletions(c: Context): Promise<Response> {
             if (ending) await writeUpstream(ending);
           } else if (upstreamBroke || validChunks === 0) {
             // Sanitized error chunk, then [DONE]; never forward upstream text.
-            await writeUpstream(finalizer.fail());
+            reserveRefusal = upstreamBroke ? await result.reserveRefusal() : null;
+            await writeStreamFailure(reserveRefusal);
           } else {
             // Guarantee a terminator for OpenAI clients.
             const ending = finalizer.end();
@@ -557,7 +583,10 @@ export async function handleChatCompletions(c: Context): Promise<Response> {
         if (!clientGone) {
           upstreamBroke = true;
           // Sanitized error chunk, then [DONE]; never forward upstream text.
-          if (!errorPayloadSeen) await writeUpstream(finalizer.fail());
+          if (!errorPayloadSeen) {
+            reserveRefusal = await result.reserveRefusal();
+            await writeStreamFailure(reserveRefusal);
+          }
         }
       } finally {
         heartbeat.stop();
@@ -579,6 +608,9 @@ export async function handleChatCompletions(c: Context): Promise<Response> {
       if (clientGone) {
         status = 'partial';
         streamErrorType = 'client_disconnected';
+      } else if (reserveRefusal) {
+        status = 'error';
+        streamErrorType = reserveRefusal.reason;
       } else if (errorPayloadSeen) {
         status = 'error';
         streamErrorType = 'invalid_upstream_response';

@@ -8,8 +8,8 @@
 import { after, afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { db, schema as s } from '@morphic/db';
-import { getBalance, grantCredits } from '@morphic/db/billing';
+import { db, schema as s, withTransaction } from '@morphic/db';
+import { getBalance, grantCredits, grantPackage, reserve } from '@morphic/db/billing';
 import { eq, inArray } from 'drizzle-orm';
 import {
   contentChunk,
@@ -27,6 +27,7 @@ import type { CircuitStore } from '../domain/circuit-breaker';
 import type { ProviderAlertEvent } from '../domain/completion';
 
 process.env.TEST_UPSTREAM_KEY = 'sk-test';
+process.env.RESPONSES_API_ENABLED = 'true';
 // One failure opens a circuit by default in this file; individual tests can set
 // a half-open state directly instead.
 process.env.CB_FAILURE_THRESHOLD = '1';
@@ -237,6 +238,13 @@ const chat = (key: string, body: unknown, signal?: AbortSignal) =>
     signal,
   });
 
+const responses = (key: string, body: unknown) =>
+  app.request('/v1/responses', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+
 async function usageRow(userId: string, timeoutMs = 10_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -245,6 +253,16 @@ async function usageRow(userId: string, timeoutMs = 10_000) {
     await delay(100);
   }
   throw new Error('usage row was not written');
+}
+
+async function requestLogsFor(userId: string, count: number, timeoutMs = 10_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const rows = await db.select().from(s.requestLogs).where(eq(s.requestLogs.userId, userId));
+    if (rows.length >= count) return rows;
+    await delay(100);
+  }
+  throw new Error(`expected ${count} request logs`);
 }
 
 async function reservationsFor(userId: string) {
@@ -270,6 +288,108 @@ async function withUpstream<T>(upstream: MockUpstream, fn: () => Promise<T>): Pr
 }
 
 const userMsg = [{ role: 'user', content: 'hi' }];
+
+test('402 distinguishes empty and held credit budgets on chat and Responses', async () => {
+  const provider = await mkProvider('http://credit-refusal.upstream.test');
+  const model = await mkModel(provider.id);
+  const empty = await mkUser(0);
+  const body = { model: model.publicModelId, messages: userMsg, max_tokens: 50 };
+  const responsesBody = { model: model.publicModelId, input: 'hi', max_output_tokens: 50 };
+
+  for (const [label, request] of [
+    ['chat', () => chat(empty.rawKey, body)],
+    ['responses', () => responses(empty.rawKey, responsesBody)],
+  ] as const) {
+    const res = await request();
+    assert.equal(res.status, 402, `${label} status`);
+    assert.equal(res.headers.get('retry-after'), null);
+    const json = (await res.json()) as { error: { type: string; code: string; message: string } };
+    assert.equal(json.error.type, 'insufficient_credits');
+    assert.equal(json.error.code, 'insufficient_credits');
+    assert.equal(json.error.message, 'Not enough credits: this request needs 51 credits and 0 are available.');
+  }
+
+  const held = await mkUser(150);
+  await reserve({
+    userId: held.user.id,
+    apiKeyId: held.apiKeyId,
+    model: {
+      id: model.id,
+      contextLength: model.contextLength,
+      pricing: { inputCreditsPer1m: model.inputCreditsPer1m, outputCreditsPer1m: model.outputCreditsPer1m },
+    },
+    promptTokens: 0,
+    requestedMaxTokens: 125,
+    requestId: `held-${uid()}`,
+  });
+
+  for (const [label, request] of [
+    ['chat', () => chat(held.rawKey, body)],
+    ['responses', () => responses(held.rawKey, responsesBody)],
+  ] as const) {
+    const res = await request();
+    assert.equal(res.status, 402, `${label} status`);
+    assert.equal(res.headers.get('retry-after'), '5');
+    const json = (await res.json()) as { error: { type: string; code: string; message: string } };
+    assert.equal(json.error.type, 'insufficient_credits');
+    assert.equal(json.error.code, 'in_flight_budget_exhausted');
+    assert.equal(
+      json.error.message,
+      'Your other requests are holding credits: this one needs 51 and 25 are free. Retry when they finish. You can also lower the output token limit.',
+    );
+  }
+
+  const emptyLogs = await requestLogsFor(empty.user.id, 2);
+  assert.deepEqual(emptyLogs.map((log) => log.errorType), ['insufficient_credits', 'insufficient_credits']);
+  const heldLogs = await requestLogsFor(held.user.id, 2);
+  assert.deepEqual(heldLogs.map((log) => log.errorType), ['in_flight_budget_exhausted', 'in_flight_budget_exhausted']);
+});
+
+test('402 held only by an unlimited pass hides credit amounts', async () => {
+  const provider = await mkProvider('http://unlimited-refusal.upstream.test');
+  const model = await mkModel(provider.id);
+  const { user, rawKey, apiKeyId } = await mkUser(0);
+  const [passPackage] = await db
+    .insert(s.packages)
+    .values({
+      name: `unlimited-refusal-${uid()}`,
+      kind: 'unlimited',
+      creditAllowance: 100,
+      modelId: model.id,
+    })
+    .returning();
+  await withTransaction((tx) =>
+    grantPackage(tx, {
+      userId: user.id,
+      pkg: passPackage!,
+      amount: 100,
+      source: 'purchase',
+      reference: `unlimited-refusal-${uid()}`,
+    }),
+  );
+  await reserve({
+    userId: user.id,
+    apiKeyId,
+    model: {
+      id: model.id,
+      contextLength: model.contextLength,
+      pricing: { inputCreditsPer1m: model.inputCreditsPer1m, outputCreditsPer1m: model.outputCreditsPer1m },
+    },
+    promptTokens: 0,
+    requestedMaxTokens: 70,
+    requestId: `unlimited-held-${uid()}`,
+  });
+
+  const res = await chat(rawKey, { model: model.publicModelId, messages: userMsg, max_tokens: 50 });
+  assert.equal(res.status, 402);
+  assert.equal(res.headers.get('retry-after'), '5');
+  const json = (await res.json()) as { error: { code: string; message: string } };
+  assert.equal(json.error.code, 'in_flight_budget_exhausted');
+  assert.equal(
+    json.error.message,
+    "Your other requests are using this pass's remaining allowance. Retry when they finish.",
+  );
+});
 
 // ── Appendix B: one integration test per row ────────────────────────────────
 
@@ -584,6 +704,98 @@ test('speculative stream: a stream refused mid-way is cut and charges nothing', 
     await delay(500);
     assert.equal(await getBalance(user.id), 0, 'the refused request is never charged');
   });
+});
+
+test('speculative chat stream: a held-budget refusal replaces the generic abort error', async () => {
+  const previousSpeculative = process.env.SPECULATIVE_DISPATCH;
+  process.env.SPECULATIVE_DISPATCH = 'true';
+  let upstreamCalls = 0;
+  let markStreamStarted!: () => void;
+  const streamStarted = new Promise<void>((resolve) => {
+    markStreamStarted = resolve;
+  });
+  const upstream = await startMockUpstream(async (_req, res) => {
+    upstreamCalls += 1;
+    if (upstreamCalls === 1) {
+      await serveMode(res, 'ok');
+      return;
+    }
+    openSse(res);
+    writeSse(res, contentChunk('partial output'));
+    markStreamStarted();
+    await new Promise<void>((resolve) => res.once('close', resolve));
+  });
+  const model = await mkModel((await mkProvider(upstream.baseUrl)).id);
+  const { user, rawKey, apiKeyId } = await mkUser(300);
+  const pricing = { inputCreditsPer1m: model.inputCreditsPer1m, outputCreditsPer1m: model.outputCreditsPer1m };
+
+  let releaseBalance: () => void = () => {};
+  let markBalanceLocked!: () => void;
+  const balanceLocked = new Promise<void>((resolve) => {
+    markBalanceLocked = resolve;
+  });
+  const balanceReleased = new Promise<void>((resolve) => {
+    releaseBalance = resolve;
+  });
+  let lockTransaction: Promise<unknown> | null = null;
+
+  try {
+    const warm = await chat(rawKey, { model: model.publicModelId, messages: userMsg, max_tokens: 5 });
+    assert.equal(warm.status, 200);
+    await warm.text();
+    await drainSettlements();
+    await reserve({
+      userId: user.id,
+      apiKeyId,
+      model: { id: model.id, contextLength: model.contextLength, pricing },
+      promptTokens: 0,
+      requestedMaxTokens: 250,
+      requestId: `held-stream-${uid()}`,
+    });
+
+    lockTransaction = db.transaction(async (tx) => {
+      await tx.select({ userId: s.balances.userId }).from(s.balances).where(eq(s.balances.userId, user.id)).for('update');
+      markBalanceLocked();
+      await balanceReleased;
+    });
+    await balanceLocked;
+    const pendingResponse = chat(rawKey, {
+      model: model.publicModelId,
+      messages: userMsg,
+      max_tokens: 100,
+      stream: true,
+    });
+    await streamStarted;
+    const response = await pendingResponse;
+    assert.equal(response.status, 200);
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    const first = await reader.read();
+    assert.equal(first.done, false);
+    const chunks = [decoder.decode(first.value)];
+    releaseBalance();
+    await lockTransaction;
+    while (true) {
+      const read = await reader.read();
+      if (read.done) break;
+      chunks.push(decoder.decode(read.value));
+    }
+    const text = chunks.join('');
+    assert.match(text, /partial output/);
+    assert.match(text, /"code":"in_flight_budget_exhausted"/);
+    assert.match(text, /Your other requests are holding credits: this one needs 101 and 45 are free/);
+    assert.match(text, /"type":"insufficient_credits"/);
+    assert.match(text, /data: \[DONE\]/);
+    assert.doesNotMatch(text, /provider_error|upstream provider error/);
+  } finally {
+    if (lockTransaction) {
+      releaseBalance();
+      await lockTransaction;
+    }
+    await upstream.close().catch(() => {});
+    if (previousSpeculative === undefined) delete process.env.SPECULATIVE_DISPATCH;
+    else process.env.SPECULATIVE_DISPATCH = previousSpeculative;
+  }
 });
 
 test('stream: a live stream may outlast the total timeout; only an idle one is cut', async () => {

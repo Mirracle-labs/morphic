@@ -110,11 +110,14 @@ export interface CompletionRefusal {
     | 'provider_not_configured'
     | 'provider_unavailable'
     | 'unsupported_capability'
-    | 'insufficient_credits';
+    | 'insufficient_credits'
+    | 'in_flight_budget_exhausted';
   route: ResolvedRoute | null;
   message: string;
   /** Only for `provider_unavailable`; the route plan's earliest circuit reopen. */
   retryAfterMs?: number | null;
+  /** Present for an in-flight budget refusal. */
+  retryAfterSeconds?: number;
   /** Only for `unsupported_capability`; what the model cannot do. */
   capabilities?: RequiredCapability[];
 }
@@ -140,10 +143,43 @@ export interface CompletionSuccess {
   sanitized: { json: Record<string, unknown>; body: string } | null;
   /** Every attempt, in order, for Pooling 1F observability. */
   attempts: CompletionAttempt[];
+  /** Resolves to a billing refusal only when speculative reservation was denied. */
+  reserveRefusal(): Promise<CompletionRefusal | null>;
   finalize(input: FinalizeInput): Promise<FinalizedCompletion>;
 }
 
 export type CompletionResult = CompletionRefusal | CompletionFailure | CompletionSuccess;
+
+export function formatBillingRefusalMessage(
+  error: Pick<
+    InsufficientCreditsError,
+    'reason' | 'required' | 'available' | 'canLowerOutputLimit' | 'onlyUnlimitedPassHeld'
+  >,
+): string {
+  const isHeld = error.reason === 'held';
+  const hideFreeBalance = isHeld && error.available >= error.required;
+  const message = !isHeld
+    ? `Not enough credits: this request needs ${error.required} credits and ${error.available} are available.`
+    : error.onlyUnlimitedPassHeld
+      ? "Your other requests are using this pass's remaining allowance. Retry when they finish."
+      : hideFreeBalance
+        ? `Your other requests are holding credits: this one needs ${error.required}. Retry when they finish.`
+        : `Your other requests are holding credits: this one needs ${error.required} and ${error.available} are free. Retry when they finish.`;
+
+  return `${message}${error.canLowerOutputLimit && !hideFreeBalance ? ' You can also lower the output token limit.' : ''}`;
+}
+
+function billingRefusal(error: InsufficientCreditsError, route: ResolvedRoute): CompletionRefusal {
+  const reason = error.reason === 'held' ? 'in_flight_budget_exhausted' : 'insufficient_credits';
+
+  return {
+    kind: 'refusal',
+    reason,
+    route,
+    message: formatBillingRefusalMessage(error),
+    ...(error.reason === 'held' ? { retryAfterSeconds: 5 } : {}),
+  };
+}
 
 const DEFAULT_MAX_POOL_ATTEMPTS = 3;
 
@@ -653,6 +689,7 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
   const refuse = (): CompletionRefusal => {
     const error = reserveError;
     if (!(error instanceof InsufficientCreditsError)) throw error;
+    const refusal = billingRefusal(error, firstRoute);
     logRequest({
       requestId,
       userId,
@@ -671,15 +708,17 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
       latencyMs: Date.now() - startedAt,
       gatewayLatencyMs: Date.now() - startedAt,
       status: 'error',
-      errorType: 'insufficient_credits',
+      errorType: refusal.reason,
       streamed: wantsStream,
     });
-    return {
-      kind: 'refusal',
-      reason: 'insufficient_credits',
-      route: firstRoute,
-      message: error.message,
-    };
+    logCompletionMetrics({
+      model: publicModelId,
+      attempts: [],
+      status: 'error',
+      errorType: refusal.reason,
+      servedProviderId: firstRoute.providerId,
+    });
+    return refusal;
   };
   if (!speculative && !(await reservationP)) return refuse();
 
@@ -884,6 +923,8 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
     ) {
       void alertNegativeMargin(publicModelId, settleRes.actualCredits, settleRes.upstreamCostCredits);
     }
+    const refusal =
+      reserveError instanceof InsufficientCreditsError ? billingRefusal(reserveError, firstRoute) : null;
     logRequest({
       requestId,
       userId,
@@ -904,16 +945,14 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
       status,
       errorType: reservation
         ? (metrics.errorType ?? null)
-        : reserveError instanceof InsufficientCreditsError
-          ? 'insufficient_credits'
-          : 'billing_unavailable',
+        : refusal?.reason ?? 'billing_unavailable',
       streamed: metrics.streamed,
     });
     logCompletionMetrics({
       model: publicModelId,
       attempts,
       status,
-      errorType: metrics.errorType ?? null,
+      errorType: refusal?.reason ?? metrics.errorType ?? null,
       servedProviderId: servedRoute.providerId,
     });
     return settleRes;
@@ -928,6 +967,10 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
     body: currentBody,
     sanitized: success.sanitized,
     attempts,
+    reserveRefusal: async () => {
+      await reservationP;
+      return reserveError instanceof InsufficientCreditsError ? billingRefusal(reserveError, firstRoute) : null;
+    },
     finalize,
   };
 }

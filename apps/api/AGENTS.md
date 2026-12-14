@@ -27,6 +27,7 @@ Paths are under `apps/api/src/`.
 - Fallback means another provider for the same public model, never another model.
 - Failover happens only before the first byte reaches the client.
 - A request needs a credit reservation. For a user whose last reservation succeeded, dispatch starts while the reservation runs and is aborted if it is refused (`domain/completion.ts`, `SPECULATIVE_DISPATCH`). Every path settles.
+- A 402 reserve refusal distinguishes insufficient free credits from credits held by in-flight requests. OpenAI and Responses use `insufficient_credits` as the error type; a held-budget refusal has `in_flight_budget_exhausted` as its code and `Retry-After: 5`. `/v1/messages` retains Anthropic's `invalid_request_error` type.
 - A client disconnect aborts the upstream call and is charged as `partial`.
 - API keys are looked up by SHA-256 hash. `x-api-key` is accepted on `/v1/chat/*`, `/v1/messages` and, through the in-process chat call, `/v1/responses`. Not on `/v1/models` or dashboard routes.
 - CORS allows one origin, `NEXT_PUBLIC_APP_URL` (`app.ts`).
@@ -43,7 +44,9 @@ Paths are under `apps/api/src/`.
 
 With `NORMALIZE_OPENAI` on: missing or `null` content becomes `""`, a text-only part array becomes a string, `developer` becomes `system`, an empty `tool_calls` is dropped, and tool calls and results are repaired into pairs. `n` and `best_of` other than 1 are refused. When both output caps are sent, the smaller applies to both.
 
-A stream always ends with `data: [DONE]`, sends `: keepalive` while idle, and reports a mid-stream failure as one generic error chunk.
+A stream always ends with `data: [DONE]` and sends `: keepalive` while idle. An upstream break is a generic error chunk; a speculative reserve refusal aborts upstream and sends the corresponding billing code and message. A normal upstream completion before a late reserve refusal keeps the existing response behavior.
+
+`/v1/responses` translates chat error chunks into `response.failed`, preserving their code and message. It must not emit `response.completed` after an error chunk.
 
 ## Anthropic requests
 
@@ -63,7 +66,7 @@ Consecutive turns of one role are merged, and `max_tokens` is clamped to the ser
 - Model: every id starting with `claude` or containing `sonnet` resolves to `ANTHROPIC_DEFAULT_MODEL`; unset gives `503`. `/v1/models` lists the alias `claude-sonnet-4-5`.
 - `count_tokens` is computed locally (characters / 4) and never calls a provider.
 - Stop reason: any tool call gives `tool_use`, `length` gives `max_tokens`, otherwise `end_turn`.
-- Stream: `message_start`, then content blocks, `message_delta`, `message_stop`. Text streams as it arrives; tool calls are sent at the end. Reasoning is not forwarded. Idle heartbeat is `: ping`, failure is `event: error`, and there is no `[DONE]`.
+- Stream: `message_start`, then content blocks, `message_delta`, `message_stop`. Text streams as it arrives; tool calls are sent at the end. Reasoning is not forwarded. Idle heartbeat is `: ping`, failure is `event: error`, and there is no `[DONE]`. Billing reserve refusals use `invalid_request_error`; upstream failures remain `api_error`.
 - Upstream errors: 400 and 422 give `invalid_request_error`, 401 `authentication_error`, 429 `rate_limit_error`, 503 and 529 `overloaded_error` (529), everything else `api_error` (500).
 
 ## Capability matrix

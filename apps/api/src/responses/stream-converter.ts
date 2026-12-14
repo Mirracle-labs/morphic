@@ -46,6 +46,7 @@ export class StreamConverter {
   private text?: TextState;
   private readonly tools = new Map<number, ToolState>();
   private finishReason: string | null = null;
+  private terminal = false;
   private readonly createdAt = Math.floor(Date.now() / 1000);
 
   constructor(
@@ -61,10 +62,17 @@ export class StreamConverter {
    * @returns Array of SseEvent objects
    */
   push(chunk: ChatChunk): SseEvent[] {
-    const out: SseEvent[] = [];
+    if (this.terminal) return [];
     if (!this.started && chunk.model) {
       this.model = chunk.model;
     }
+    if (chunk.error) {
+      return this.fail(
+        typeof chunk.error.message === 'string' ? chunk.error.message : 'upstream provider error',
+        typeof chunk.error.code === 'string' ? chunk.error.code : 'upstream_error',
+      );
+    }
+    const out: SseEvent[] = [];
     this.ensureStarted(out);
     if (chunk.usage) {
       this.usage = chunk.usage;
@@ -90,6 +98,8 @@ export class StreamConverter {
    * @returns Array of terminal SseEvent objects
    */
   finish(): SseEvent[] {
+    if (this.terminal) return [];
+    this.terminal = true;
     const out: SseEvent[] = [];
     this.ensureStarted(out);
     const output = this.closeItems(out);
@@ -104,10 +114,12 @@ export class StreamConverter {
    * @param message Error description message
    * @returns Array with response.failed SseEvent
    */
-  fail(message: string): SseEvent[] {
+  fail(message: string, code = 'upstream_error'): SseEvent[] {
+    if (this.terminal) return [];
+    this.terminal = true;
     const out: SseEvent[] = [];
     this.ensureStarted(out);
-    const error = { code: 'upstream_error', message };
+    const error = { code, message };
     out.push(this.event('response.failed', { response: this.snapshot('failed', [], null, error) }));
     return out;
   }

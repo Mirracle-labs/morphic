@@ -67,6 +67,17 @@ test('stream: text emits the Anthropic event order and no [DONE]', () => {
   assert.deepEqual(delta.data.usage, { output_tokens: 2 });
 });
 
+test('stream: fail can emit a billing refusal as invalid_request_error', () => {
+  const translator = createAnthropicStreamTranslator({ model: 'claude-test', inputTokens: 3 });
+  translator.start();
+  const events = parseEvents(translator.fail('invalid_request_error', 'Your other requests are holding credits.'));
+  assert.equal(events[0]!.event, 'error');
+  assert.deepEqual(events[0]!.data.error, {
+    type: 'invalid_request_error',
+    message: 'Your other requests are holding credits.',
+  });
+});
+
 test('stream: tool calls are buffered and emitted as tool_use blocks', () => {
   const { events, out } = run([
     sse({

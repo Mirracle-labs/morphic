@@ -58,6 +58,12 @@ All API errors follow a consistent JSON structure.
 * **429**: Too Many Requests (Rate limit or concurrency limit exceeded)
 * **502/503/504**: Gateway Errors (Upstream provider issues)
 
+### 402: Credit budget
+
+OpenAI-compatible endpoints and `/v1/responses` return `type: "insufficient_credits"` for both billing refusals. If the free budget is insufficient, the code is `insufficient_credits` and the message is `Not enough credits: this request needs {required} credits and {available} are available.` If another request is holding enough credits, the code is `in_flight_budget_exhausted` and the response includes `Retry-After: 5`. When fewer credits are free than required, the message is `Your other requests are holding credits: this one needs {required} and {available} are free. Retry when they finish.` If a concurrent reservation leaves an apparent free balance at or above the required amount even after the retry, the message omits that misleading balance: `Your other requests are holding credits: this one needs {required}. Retry when they finish.`
+
+When only a model's pass allowance is held, the message omits credit amounts: `Your other requests are using this pass's remaining allowance. Retry when they finish.` A message may add `You can also lower the output token limit.` when the free credit budget can cover the prompt and at least one output token, except when the held response omits an apparent sufficient balance. `/v1/messages` uses Anthropic's `invalid_request_error` type with the same billing message and `Retry-After` behavior.
+
 ---
 
 ## 1. Inference API (OpenAI Compatible)
