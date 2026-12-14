@@ -2,6 +2,7 @@
 
 | Folder | What is in it |
 |---|---|
+| [`workflows/`](workflows) | Repeatable tasks, step by step: inputs, steps, output, check |
 | [`operations/`](operations) | Deployment, server notes, operator runbook, database sync and multi-node notes |
 | [`api/`](api) | API reference, provider pooling plan, compatibility notes, manual tests |
 | [`superpowers/`](superpowers) | Design specs and implementation plans |

@@ -9,7 +9,7 @@ This file is the protocol-track contract. It does not replace the pooling plan.
 
 Precedence:
 
-1. `docs/api/plan-pooling-providers.md` — authoritative for provider pool, candidate ordering, circuit breaker, failover, partial billing, SSE sanitizer, and `v1.ts` failover loop.
+1. `docs/api/plan-pooling-providers.md` — authoritative for provider pool, candidate ordering, circuit breaker, failover, partial billing, SSE sanitizer, and the `apps/api/src/domain/completion.ts` failover loop.
 2. `apps/api/AGENTS.md` (this file) — authoritative for inbound OpenAI/Anthropic protocol behavior, auth headers, model aliases, error envelopes, and translator logic.
 
 If the two plans conflict, **stop and ask**. Do not silently pick one.
@@ -18,9 +18,12 @@ If the two plans conflict, **stop and ask**. Do not silently pick one.
 
 - Hono 4.9 + `@hono/node-server`, pnpm monorepo, Drizzle/Postgres, Redis.
 - `apps/api/src/app.ts`: CORS, request-id, global error handler, route mounts.
-- `apps/api/src/routes/v1.ts`: `POST /v1/chat/completions`, `GET /v1/models`, shared `startCompletion`, SSE sanitizer + heartbeat, partial billing.
+- `apps/api/src/routes/v1.ts`: mounts `POST /v1/chat/completions`, `GET /v1/models` and `GET /v1/models/:id`, with authentication and rate limiting; the chat route also has a body limit.
+- `apps/api/src/handlers/v1.ts`: model list/detail and chat completions; the chat handler owns SSE forwarding, heartbeat, and streaming settlement-status selection.
+- `apps/api/src/domain/normalize.ts`: message normalization, called by the chat handler and the Anthropic request translator.
+- `apps/api/src/lib/sse-sanitize.ts`: removes provider identity from streamed chunks (OpenAI handler) and non-stream completion bodies (`domain/completion.ts`).
 - `apps/api/src/domain/router.ts`: routing snapshot + `createRoutePlan`, `OpenAiCompatibleAdapter`, Appendix B error normalization, TTFB/total timeouts.
-- `apps/api/src/domain/completion.ts`: shared resolve → reserve → failover → settle/log loop for OpenAI and Anthropic.
+- `apps/api/src/domain/completion.ts`: shared route resolution, reserve, failover, settlement, and logging flow for OpenAI and Anthropic.
 - `apps/api/src/middleware/auth.ts`: Bearer `mp-...` plus `x-api-key` on inference routes.
 - `packages/shared/src/types.ts`: lenient `chatCompletionRequestSchema`.
 - `packages/shared/src/models.ts`: hardcoded canonical models + aliases.
@@ -93,7 +96,7 @@ Security invariants:
 
 ## 5. Track separation with the pooling plan
 
-`docs/api/plan-pooling-providers.md` remains authoritative for pool, circuit breaker, failover, partial billing, SSE sanitizer, and `v1.ts` streaming/billing internals.
+`docs/api/plan-pooling-providers.md` remains authoritative for pool, circuit breaker, failover, partial billing, SSE sanitizer, and streaming/billing internals.
 
 This protocol track owns inbound protocol behavior. The pooling plan's §0.2 denylist applies to **pooling PRs only**; it does not override the protocol allowlist in §6. Conversely, protocol PRs must not change pool schema, circuit logic, or billing semantics.
 
@@ -394,7 +397,7 @@ Do not implement now.
 | `ANTHROPIC_TOTAL_TIMEOUT_MS` | 180000 | `/v1/messages` |
 | `SSE_HEARTBEAT_MS` | 15000 | SSE |
 | `NORMALIZE_OPENAI` | true | OpenAI normalization |
-| `POOL_ENABLED` | false | pooling plan |
+| `POOL_ENABLED` | true | pooling plan |
 | `MAX_POOL_ATTEMPTS` | 3 | pooling plan |
 | `PARTIAL_BILLING_UPSTREAM_BREAK` | charge | pooling plan |
 | `REASONING_ECHO_TTL_MS` | 900000 | Phase 4 reasoning cache |

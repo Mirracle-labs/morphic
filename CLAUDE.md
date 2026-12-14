@@ -37,12 +37,13 @@ Check that `.env.test` points at a test database before running the API suite, b
 
 ## Database changes
 
-Edit `packages/db/src/schema.ts`, then `pnpm db:generate`. Production uses logical replication to a local Postgres mirror, which copies rows but not schema: run each migration on the mirror first, then on the primary. See `docs/operations/HOW_TO_MIGRATE_N_SYNC_DB.md`.
+Edit `packages/db/src/schema.ts`, then `pnpm db:generate`. Production uses logical replication to a local Postgres mirror, which copies rows but not schema: run each migration on the mirror first, then on the primary. Follow `docs/workflows/db-migration.md`.
 
 ## Documentation and the public repository
 
 This repository is public.
 
+- Write all documentation and Markdown in English.
 - Documents go in `docs/`, not in the root or `apps/`.
 - Do not commit audits, security findings or work reports.
 - Do not write real database hosts, server IPs, local file paths or credentials in any tracked file. Use placeholders.
