@@ -36,6 +36,7 @@ export default async function AdminCodes({
             expiresAt: s.redeemCodes.expiresAt,
             active: s.redeemCodes.active,
             giftPaymentStatus: s.payments.status,
+            giftRefunded: s.payments.refundedAmountMinorUnits,
           })
           .from(s.redeemCodes)
           .leftJoin(s.packages, eq(s.redeemCodes.packageId, s.packages.id))
@@ -96,8 +97,14 @@ export default async function AdminCodes({
               </thead>
               <tbody className="divide-y divide-neutral-100">
                 {codes.map((c) => {
-                  // A gift code whose payment is not `paid` cannot be redeemed, whatever the admin switch says.
-                  const unpaidGift = c.giftPaymentStatus && c.giftPaymentStatus !== 'paid' ? c.giftPaymentStatus : null;
+                  // A gift code whose payment is not `paid`, or was refunded even in part, cannot be redeemed,
+                  // whatever the admin switch says.
+                  const unpaidGift =
+                    c.giftPaymentStatus && c.giftPaymentStatus !== 'paid'
+                      ? c.giftPaymentStatus
+                      : c.giftRefunded
+                        ? 'partial refund'
+                        : null;
                   const usable = c.active && !unpaidGift;
                   return (
                   <tr key={c.id} className="hover:bg-neutral-50/60 transition-colors">

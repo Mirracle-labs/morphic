@@ -216,7 +216,9 @@ async function applyRefund(tx: PaymentTx, payment: PaymentRow, payload: any): Pr
     };
   }
 
-  const accrued = await accrueRefund(payment.id, delta, ['paid', 'refunded'], tx);
+  // Money that left during a dispute or a review is recorded too: the dispute can still be won and return the
+  // row to `paid`, and a gift code is refused only when the refund is on record.
+  const accrued = await accrueRefund(payment.id, delta, ['paid', 'refunded', 'disputed', 'needs_review'], tx);
   if (!accrued) {
     return {
       duplicate: false,
@@ -357,12 +359,15 @@ async function applyDisputeResolved(
   if (code.includes('SELLER') || code === 'CANCELED_BY_BUYER') {
     const moved = await transitionPayment(payment.id, ['disputed'], 'paid', tx);
     if (!moved) return unexpectedDisputeState(payment, code, 'paypal_dispute_won_seller');
+    // Everything may already have been refunded while the dispute was open.
+    const refunded =
+      moved.refundedAmountMinorUnits >= moved.amountCents ? await markPaidPayment(payment.id, 'refunded', tx) : null;
     return {
       duplicate: false,
-      status: moved.status,
+      status: refunded?.status ?? moved.status,
       alerts: [
         {
-          message: `PayPal dispute dimenangkan seller (payment ${payment.id}) → paid. Akun ${payment.userId} masih suspended — unsuspend manual bila layak.`,
+          message: `PayPal dispute dimenangkan seller (payment ${payment.id}) → ${refunded?.status ?? moved.status}. Akun ${payment.userId} masih suspended — unsuspend manual bila layak.`,
           payload: {
             type: 'paypal_dispute_won_seller',
             paymentId: payment.id,

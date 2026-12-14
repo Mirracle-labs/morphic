@@ -885,6 +885,15 @@ test('Gift card: an admin disable survives a dispute that is resolved back to pa
   assert.equal((await redeemAsNewUser(gift.code)).status, 200, 'an explicit enable works');
 });
 
+test('Gift card: a partially refunded payment blocks the code although the payment stays paid', async () => {
+  const gift = await paidGift();
+  // What a partial refund leaves behind: the amount accrues and the status does not move.
+  await db.update(s.payments).set({ refundedAmountMinorUnits: 1 }).where(eq(s.payments.id, gift.paymentId));
+  assert.deepEqual(await redeemAsNewUser(gift.code), refused);
+  await gift.setActive(true);
+  assert.deepEqual(await redeemAsNewUser(gift.code), refused, 'the admin switch does not unlock it');
+});
+
 test('Gift card: enabling a code does not unlock it while its payment is disputed', async () => {
   const gift = await paidGift();
   await gift.dispute();

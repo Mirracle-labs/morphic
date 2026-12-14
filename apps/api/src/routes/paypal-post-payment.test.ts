@@ -531,3 +531,45 @@ test('T3: malformed capture ids in links and dispute refs are dropped', () => {
     undefined,
   );
 });
+
+test('T3: a refund that arrives during a dispute is recorded and survives a seller win', async () => {
+  const cap = capId('CAPDISREF');
+  const { payment } = await mkPayment({ status: 'disputed', amountCents: 1000, captureId: cap });
+
+  await withMocks(async () => {
+    assert.equal((await postPaypal(refundPayload(cap, '4.00'))).status, 200);
+    const during = await refetchPayment(payment.id);
+    assert.equal(during?.status, 'disputed');
+    assert.equal(during?.refundedAmountMinorUnits, 400);
+
+    await postPaypal({
+      id: `WH-WON-${runId()}`,
+      event_type: 'CUSTOMER.DISPUTE.RESOLVED',
+      resource: {
+        disputed_transactions: [{ seller_transaction_id: cap }],
+        dispute_outcome: { outcome_code: 'RESOLVED_SELLER_FAVOUR' },
+      },
+    });
+    const after = await refetchPayment(payment.id);
+    assert.equal(after?.status, 'paid');
+    assert.equal(after?.refundedAmountMinorUnits, 400);
+  });
+});
+
+test('T3: a full refund during a dispute ends as refunded even when the seller wins', async () => {
+  const cap = capId('CAPDISFULL');
+  const { payment } = await mkPayment({ status: 'disputed', amountCents: 1000, captureId: cap });
+
+  await withMocks(async () => {
+    await postPaypal(refundPayload(cap, '10.00'));
+    await postPaypal({
+      id: `WH-WON-${runId()}`,
+      event_type: 'CUSTOMER.DISPUTE.RESOLVED',
+      resource: {
+        disputed_transactions: [{ seller_transaction_id: cap }],
+        dispute_outcome: { outcome_code: 'RESOLVED_SELLER_FAVOUR' },
+      },
+    });
+    assert.equal((await refetchPayment(payment.id))?.status, 'refunded');
+  });
+});

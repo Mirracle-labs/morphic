@@ -22,6 +22,7 @@ A signed-in user exchanges a code for credits or a package. Codes come from two 
 | One redemption per user per code (unique index; a violation returns 409) | `apps/api/src/routes/security.test.ts`, "double redemption by same user returns 409" |
 | A code with nothing to grant is not consumed | no test |
 | A gift code is redeemable only while its payment is `paid`, read inside the redeem transaction under a share lock | `apps/api/src/routes/payments.test.ts`, "Gift card: a redeem arriving while a dispute is still committing waits for it and is refused" |
+| A gift code whose payment was refunded, even in part, is not redeemable (a partial refund leaves the status `paid`) | `apps/api/src/routes/payments.test.ts`, "Gift card: a partially refunded payment blocks the code although the payment stays paid" |
 | A code an admin disabled stays disabled until an admin enables it, whatever its payment does | `apps/api/src/routes/payments.test.ts`, "Gift card: an admin disable survives a dispute that is resolved back to paid" |
 | Sessions derived from an API key cannot redeem | `apps/api/src/routes/security.test.ts`, "H7: key-derived session can read but cannot mint keys, redeem, or pay" |
 | Redeem attempts are rate limited, keyed on the user | `apps/api/src/routes/security.test.ts`, "H3: redeem endpoint throttles rapid attempts" (shows a limit exists, not what it is keyed on) |

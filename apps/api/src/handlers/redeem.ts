@@ -89,15 +89,16 @@ export async function handleRedeem(c: Context): Promise<Response> {
   let reward: { type: 'credits' | 'package'; credits: number; package: { id: string; name: string } | null };
   try {
     reward = await db.transaction(async (tx) => {
-      // A gift card code is spendable only while its payment is `paid`. The share lock makes a refund or
-      // dispute that is committing right now finish first, and holds later ones until this redeem is done.
+      // A gift card code is spendable only while its payment is `paid` and nothing of it has been refunded; a
+      // partial refund leaves the status `paid`. The share lock makes a refund or dispute that is committing
+      // right now finish first, and holds later ones until this redeem is done.
       const gifts = await tx
-        .select({ status: s.payments.status })
+        .select({ status: s.payments.status, refunded: s.payments.refundedAmountMinorUnits })
         .from(s.giftCards)
         .innerJoin(s.payments, eq(s.payments.id, s.giftCards.paymentId))
         .where(eq(s.giftCards.redeemCodeId, redeemCode.id))
         .for('share');
-      if (gifts.some((gift) => gift.status !== 'paid')) throw new RedeemError('payment_not_paid');
+      if (gifts.some((gift) => gift.status !== 'paid' || gift.refunded > 0)) throw new RedeemError('payment_not_paid');
 
       const bumped = await tx
         .update(s.redeemCodes)

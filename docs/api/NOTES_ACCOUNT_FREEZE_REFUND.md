@@ -8,7 +8,7 @@ Status: **postponed, not implemented** (recorded 2026-11-25).
 - `suspendUser()` in `apps/api/src/lib/payments/payment-state.ts` and the `notifyAccountSuspended` email in `notify.ts`.
 - A suspend/unsuspend button on the admin users page, with an audit record.
 - A PayPal dispute or reversal suspends the account automatically. An ordinary refund only sends an alert.
-- A gift card code is rejected on redeem while its payment is not `paid`. Payment status does not change the admin switch `redeem_codes.active`.
+- A gift card code is rejected on redeem while its payment is not `paid`, or once any part of it has been refunded. Payment changes do not touch the admin switch `redeem_codes.active`.
 
 ## Decisions
 
