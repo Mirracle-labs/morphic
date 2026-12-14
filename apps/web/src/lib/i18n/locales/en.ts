@@ -635,6 +635,7 @@ export const en = {
         neverExpires: 'never',
         noCodes: 'No redeem codes yet.',
         recentVouchers: 'recent vouchers',
+        blockedByPayment: 'Blocked',
       },
       audit: {
         title: 'Activity Audit Log',

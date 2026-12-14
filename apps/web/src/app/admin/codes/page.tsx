@@ -35,9 +35,12 @@ export default async function AdminCodes({
             maxRedemptions: s.redeemCodes.maxRedemptions,
             expiresAt: s.redeemCodes.expiresAt,
             active: s.redeemCodes.active,
+            giftPaymentStatus: s.payments.status,
           })
           .from(s.redeemCodes)
           .leftJoin(s.packages, eq(s.redeemCodes.packageId, s.packages.id))
+          .leftJoin(s.giftCards, eq(s.giftCards.redeemCodeId, s.redeemCodes.id))
+          .leftJoin(s.payments, eq(s.payments.id, s.giftCards.paymentId))
           .orderBy(desc(s.redeemCodes.createdAt), desc(s.redeemCodes.id))
           .limit(limit)
           .offset(offset),
@@ -92,7 +95,11 @@ export default async function AdminCodes({
                 </tr>
               </thead>
               <tbody className="divide-y divide-neutral-100">
-                {codes.map((c) => (
+                {codes.map((c) => {
+                  // A gift code whose payment is not `paid` cannot be redeemed, whatever the admin switch says.
+                  const unpaidGift = c.giftPaymentStatus && c.giftPaymentStatus !== 'paid' ? c.giftPaymentStatus : null;
+                  const usable = c.active && !unpaidGift;
+                  return (
                   <tr key={c.id} className="hover:bg-neutral-50/60 transition-colors">
                     <td className="py-3 px-4 font-mono font-semibold text-neutral-950">{c.code}</td>
                     <td className="py-3 px-3">
@@ -112,13 +119,18 @@ export default async function AdminCodes({
                     </td>
                     <td className="py-3 px-3">
                       <span className="inline-flex items-center gap-1.5 text-xs font-mono font-medium text-neutral-700">
-                        <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${c.active ? 'bg-emerald-500' : 'bg-neutral-400'}`} />
-                        {c.active ? t.admin.status.active : t.admin.status.disabled}
+                        <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${usable ? 'bg-emerald-500' : 'bg-neutral-400'}`} />
+                        {unpaidGift
+                          ? `${t.admin.codes.blockedByPayment} · ${unpaidGift}`
+                          : c.active
+                            ? t.admin.status.active
+                            : t.admin.status.disabled}
                       </span>
                     </td>
                     <td className="py-3 px-4 text-right">
                       <form action={toggleRedeemCode} className="inline-block">
                         <input type="hidden" name="id" value={c.id} />
+                        <input type="hidden" name="active" value={String(!c.active)} />
                         <button
                           type="submit"
                           className="px-2.5 py-1 text-xs font-semibold rounded-lg border border-neutral-200 bg-white hover:bg-neutral-100 text-neutral-900 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950 cursor-pointer shadow-2xs"
@@ -128,7 +140,8 @@ export default async function AdminCodes({
                       </form>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

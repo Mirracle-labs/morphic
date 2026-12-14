@@ -8,7 +8,7 @@ import { scheduleTargetedSync } from '../lib/db-sync/db-sync-queue';
  * Domain error for redeem code constraint violations.
  */
 export class RedeemError extends Error {
-  constructor(public reason: 'code_fully_redeemed' | 'reward_unavailable') {
+  constructor(public reason: 'code_fully_redeemed' | 'reward_unavailable' | 'payment_not_paid') {
     super(reason);
   }
 }
@@ -89,6 +89,16 @@ export async function handleRedeem(c: Context): Promise<Response> {
   let reward: { type: 'credits' | 'package'; credits: number; package: { id: string; name: string } | null };
   try {
     reward = await db.transaction(async (tx) => {
+      // A gift card code is spendable only while its payment is `paid`. The share lock makes a refund or
+      // dispute that is committing right now finish first, and holds later ones until this redeem is done.
+      const gifts = await tx
+        .select({ status: s.payments.status })
+        .from(s.giftCards)
+        .innerJoin(s.payments, eq(s.payments.id, s.giftCards.paymentId))
+        .where(eq(s.giftCards.redeemCodeId, redeemCode.id))
+        .for('share');
+      if (gifts.some((gift) => gift.status !== 'paid')) throw new RedeemError('payment_not_paid');
+
       const bumped = await tx
         .update(s.redeemCodes)
         .set({ redeemedCount: sql`${s.redeemCodes.redeemedCount} + 1` })
@@ -149,6 +159,13 @@ export async function handleRedeem(c: Context): Promise<Response> {
       throw new RedeemError('reward_unavailable');
     });
   } catch (err: unknown) {
+    // Same answer as a switched-off code, so a guess learns nothing about the payment behind it.
+    if (err instanceof RedeemError && err.reason === 'payment_not_paid') {
+      return c.json(
+        { error: { message: 'invalid or inactive code', type: 'invalid_request_error', code: 'invalid_code' } },
+        400,
+      );
+    }
     if (err instanceof RedeemError && err.reason === 'code_fully_redeemed') {
       return c.json(
         { error: { message: 'code has reached maximum redemptions', type: 'invalid_request_error', code: 'code_fully_redeemed' } },
