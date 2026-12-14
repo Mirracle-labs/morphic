@@ -1,5 +1,7 @@
 # Implementation Plan Rev 2.2 (Final, Agent-Executable)
 
+> **Historical.** This plan was implemented, except the phase 1G cleanup. Section 3 describes the code as it was before. For how the gateway behaves now, read `apps/api/AGENTS.md` and the code. Code comments cite Appendix B and the decision numbers (D2, D9, D13) defined here.
+
 Supersedes Rev 1, Rev 2 and Rev 2.1 completely. Where an older revision disagrees with this one, **this one wins**. Nothing from older revisions is normative unless repeated here.
 
 Accompanying files (hand these to the agent together with this plan): `sse-sanitize.ts`, `sse-sanitize.test.ts`, `v1-integration.md` (Phase 0 starting point, already tested in isolation). If they are not available, implement from **Appendix A**.

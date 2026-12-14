@@ -1,46 +1,46 @@
-# Catatan: pembekuan akun dan penarikan kredit saat refund
+# Note: account freeze and credit withdrawal on refund
 
-Status: **ditunda, belum diimplementasikan** (dicatat 2026-11-25).
+Status: **postponed, not implemented** (recorded 2026-11-25).
 
-## Yang sudah ada
+## What already exists
 
-- Kolom `users.suspended`. Akun suspended ditolak 403 `account_suspended` di `apps/api/src/middleware/auth.ts` (API key) dan `session-auth.ts` (checkout, redeem, key).
-- `suspendUser()` di `apps/api/src/lib/payments/payment-state.ts` dan email `notifyAccountSuspended` di `notify.ts`.
-- Tombol suspend/unsuspend di halaman admin users, dengan catatan audit.
-- Dispute dan reversal PayPal otomatis membekukan akun. Refund biasa hanya mengirim alert.
-- Gift card dinonaktifkan otomatis saat payment menjadi `refunded`, `disputed`, atau `needs_review`.
+- The `users.suspended` column. A suspended account is rejected with 403 `account_suspended` in `apps/api/src/middleware/auth.ts` (API keys) and `session-auth.ts` (session routes such as checkout, redeem and keys).
+- `suspendUser()` in `apps/api/src/lib/payments/payment-state.ts` and the `notifyAccountSuspended` email in `notify.ts`.
+- A suspend/unsuspend button on the admin users page, with an audit record.
+- A PayPal dispute or reversal suspends the account automatically. An ordinary refund only sends an alert.
+- A gift card code is rejected on redeem while its payment is not `paid`. Payment status does not change the admin switch `redeem_codes.active`.
 
-## Keputusan
+## Decisions
 
-1. Untuk pembelian kredit saldo, kredit ditarik proporsional dengan jumlah refund.
-2. Saldo tidak boleh minus. Bila sisa kredit kurang, tarik yang ada lalu bekukan akun sampai admin memeriksa.
-3. Refund yang mata uang atau jumlahnya tidak cocok tetap masuk review manual.
-4. Pada dispute, kredit baru ditarik bila pembeli menang.
-5. Rilis bertahap: `off`, `shadow` (hitung dan kirim alert saja), lalu `on`.
+1. For balance credit purchases, credits are withdrawn in proportion to the refunded amount.
+2. The balance must not go negative. If there are not enough credits left, take what there is and suspend the account until an admin checks it.
+3. A refund with a mismatched currency or amount still goes to manual review.
+4. On a dispute, credits are withdrawn only when the buyer wins.
+5. Staged rollout: `off`, `shadow` (compute and alert only), then `on`.
 
-## Syarat teknis
+## Technical requirements
 
-- Pembelian saldo dilacak lewat ledger `purchase` dengan reference `payment:<id>`.
-- Penarikan memakai ledger `refund` bernilai negatif. Reference-nya unik (`ledger_refund_reference_unique`).
-- Beberapa refund sebagian dihitung kumulatif, dan webhook ulang tidak menarik lagi.
-- Status payment, penarikan kredit, dan pembekuan berada dalam satu transaksi.
+- Balance purchases are traced through the `purchase` ledger entry with reference `payment:<id>`.
+- A withdrawal uses a negative `refund` ledger entry with a unique reference (`ledger_refund_reference_unique`).
+- Several partial refunds are counted cumulatively, and a repeated webhook does not withdraw again.
+- The payment status, the credit withdrawal and the suspension happen in one transaction.
 
-## Tetap manual
+## Stays manual
 
-- Token pack dan unlimited: `entitlements` tidak menyimpan ID payment, jadi perlu migrasi.
-- Gift card yang sudah dipakai atau direfund sebagian.
-- Refund Duitku.
+- Token packs and unlimited passes: `entitlements` does not store a payment ID, so this needs a migration.
+- A gift card that was already used or partially refunded.
+- Duitku refunds.
 
-## Risiko
+## Risks
 
-- Saldo tergabung, jadi kredit dari redeem atau top-up lain bisa ikut tertarik.
-- Refund sebagai kompensasi bisa membekukan user yang tidak salah.
-- Cache API key default 30 detik, dan request yang sedang berjalan tidak diputus.
-- Dashboard web belum memblokir user suspended secara menyeluruh.
-- Alasan suspend tidak disimpan di akun.
+- The balance is pooled, so credits from a redeem or another top-up can be taken too.
+- A goodwill refund could suspend a user who did nothing wrong.
+- The API key cache lasts 30 seconds by default, and requests already running are not cut off.
+- The web dashboard does not yet block suspended users completely.
+- The reason for a suspension is not stored on the account.
 
-## Prosedur sementara
+## Interim procedure
 
-1. Alert refund masuk.
-2. Admin menarik kredit manual lewat `admin_adjustment`.
-3. Admin membekukan akun bila perlu.
+1. A refund alert arrives.
+2. The admin withdraws credits manually with `admin_adjustment`.
+3. The admin suspends the account if needed.

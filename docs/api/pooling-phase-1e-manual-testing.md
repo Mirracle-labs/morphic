@@ -569,7 +569,7 @@ If either happens, record it as Phase 4 input. Do not change the Phase 2 contrac
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `POOL_ENABLED` | `false` | Use `model_provider_pool`; off = legacy candidates |
+| `POOL_ENABLED` | `true` | Use `model_provider_pool`; `false` = legacy candidates |
 | `MAX_POOL_ATTEMPTS` | `3` | Max sequential attempts |
 | `ROUTER_CACHE_TTL_MS` | `30000` | Routing snapshot TTL |
 | `UPSTREAM_TOTAL_TIMEOUT_MS` | `UPSTREAM_TIMEOUT_MS`, then `55000` | Whole-attempt timeout |

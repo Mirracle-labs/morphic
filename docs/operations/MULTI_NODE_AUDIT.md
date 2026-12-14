@@ -1,5 +1,7 @@
 # Multi-node audit — Pooling Phase 2B
 
+> **Since this audit:** section 4 is out of date. `apps/api/src/index.ts` now handles `SIGTERM`/`SIGINT` and waits for settlements in flight before exiting. Open streams are still not drained.
+
 Status: complete (2026-10-23). This is an **audit**, not a redesign. Items marked
 "not fixed" are outside the Phase 2 allowlist and remain open decisions for the
 owner.

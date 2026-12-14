@@ -4,7 +4,7 @@ Implementation record for Protocol Phases 0–4 and Pooling Phases 0/0.5/1A–1F
 Last updated: 2026-10-23.
 
 Scope: inbound OpenAI/Anthropic compatibility for the Hono gateway (`apps/api`).
-Authoritative plans: `docs/api/plan-pooling-providers.md` (pooling), `apps/api/AGENTS.md` (protocol).
+Current gateway behaviour: `apps/api/AGENTS.md`. The pooling plan these notes follow is historical: `docs/api/plan-pooling-providers.md`.
 
 ---
 
@@ -179,7 +179,7 @@ Live E2E through the local gateway + ZenMux (temporary DB rows, removed after; o
 
 ## 7.1 Phase 2 implementation notes
 
-**State:** complete (2026-10-21) and consolidated on `feature/api-implementation` (2026-10-22). The original merge-order deviation from AGENTS.md §5 (Phase 1/2 before Pooling 0/0.5) is resolved; the pooled route plan and shared failover loop are now on the feature branch.
+**State:** complete (2026-10-21) and consolidated on `feature/api-implementation` (2026-10-22). The original merge-order deviation from the protocol plan (Phase 1/2 before Pooling 0/0.5) is resolved; the pooled route plan and shared failover loop are now on the feature branch.
 
 Shipped files:
 
@@ -209,7 +209,7 @@ Deviations / deferrals:
 
 - **TTFB timeout ownership resolved.** It was added by Pooling Phase 1E: OpenAI uses `UPSTREAM_TTFB_TIMEOUT_MS` (15 s) and Anthropic uses `ANTHROPIC_TTFB_TIMEOUT_MS` (30 s).
 - **Reasoning deltas dropped.** `thinking_delta` is optional in the plan; emitting unsigned thinking blocks can break Claude Code. Phase 4 owns reasoning echo.
-- **`tool_choice: any → required`** exactly as AGENTS.md §2.1 requires. ZenMux/DeepSeek reasoning rejects `required`; Phase 4 owns the capability downgrade (see §4).
+- **`tool_choice: any → required`** exactly as the protocol plan required. ZenMux/DeepSeek reasoning rejects `required`; Phase 4 owns the capability downgrade (see §4).
 - **Claude Code 20+ step E2E not run here.** Wire-format text/stream/tool tests are automated; the multi-step CLI run remains owner-run.
 - `partial` billing on abort is delivered by Pooling Phase 0.5 (§7.2).
 
@@ -241,7 +241,7 @@ Key env flags (all default safe):
 
 | Flag | Default |
 |---|---|
-| `POOL_ENABLED` | false |
+| `POOL_ENABLED` | true (only `false` turns it off) |
 | `MAX_POOL_ATTEMPTS` | 3 |
 | `ROUTER_CACHE_TTL_MS` | 30000 |
 | `UPSTREAM_TTFB_TIMEOUT_MS` | 15000 |
@@ -408,7 +408,7 @@ Every job was audited for "what happens if two nodes run the same tick". No job 
 | request-log retention purge | 24 h | **Yes** | `DELETE … WHERE created_at < cutoff`; a second run deletes fewer or zero rows. |
 | `checkProviderHealth` + `reconcileProviderCircuitStates` | 5 min | **Yes** (one duplicate side effect) | Both are read/compute. `reconcile` writes the same deterministic aggregate per provider (last write wins with an identical value). `checkProviderHealth` cannot double-credit or corrupt data, but its alert cooldown is a per-process `Map`, so two nodes may each send the same provider-error alert once per cooldown window. The lease hides this in normal operation. |
 | `sweepStaleDuitkuPayments` | 60 s | **Yes** | Paid path → `fulfilPayment` → `processPaymentSuccess`, which atomically locks `payments` from an open state to `paid` and credits once; a second run returns `alreadyPaid`, and the purchase ledger reference is unique per payment. Expiry path → `markPaymentIfOpen` (conditional update). This sweep does **not** use `claimPayment`, so two nodes may both call the gateway in one tick, but the DB effects remain single. |
-| `reconcilePaypalPayments` (`reconcileOpenPayments`) | 15 min | **Yes** | Explicitly built for parallel runs: `claimPayment` conditionally sets `reconcile_checked_at` before any gateway call, and terminal transitions use `markPaymentIfOpen`/`processPaymentSuccess`. |
+| `reconcileOpenPayments` | 15 min | **Yes** | Explicitly built for parallel runs: `claimPayment` conditionally sets `reconcile_checked_at` before any gateway call, and terminal transitions use `markPaymentIfOpen`/`processPaymentSuccess`. |
 
 No job blocked rollout. See "Observed, not fixed" for the duplicate-gateway-call nit in the Duitku sweep.
 
@@ -447,7 +447,7 @@ Full inventory and action list: `docs/operations/MULTI_NODE_AUDIT.md`. Summary:
 - Per-process by design or accepted: job-lease in-flight Set, circuit open memo (≤2 s, open-only), router snapshot (30 s TTL), aggregate dedupe, log throttles, `reconcileRunning`.
 - **User-visible risk:** the Phase 4 reasoning echo cache is per process. A tool follow-up routed to the other node loses the cached reasoning; entries with `reasoning_echo_required=true` can then be rejected by the upstream. Mitigations: sticky routing by API key, Redis-backed cache, or pin those entries to one node. Not fixed in Phase 2.
 - **pm2/cluster:** no pm2 config, no `node:cluster`/`cluster.fork` in the repo. PM2 is only mentioned as a single-process manager. PM2 cluster mode would make each worker a node; leases still serialise jobs, but `REQUIRE_REDIS=true` becomes mandatory.
-- **Graceful shutdown (P12):** no `SIGTERM`/`SIGINT` handler, no `server.close()`, no drain. Restart cuts SSE streams; unsettled reservations are swept later; interrupted jobs re-run. Recommended handler documented but not implemented (outside the Phase 2 allowlist).
+- **Graceful shutdown (P12):** at the time of this note there was no `SIGTERM`/`SIGINT` handler. `apps/api/src/index.ts` now handles both: it stops accepting connections and waits up to 10 s for settlements already in flight, then exits. Open SSE streams are still cut.
 - **Redis:** single instance on Server 1, 32 MB allkeys-lru, no persistence. `evicted_keys` must stay 0; eviction silently drops counters/circuits. Redis/Server 1 and Nginx/Server 1 remain SPOFs. Two servers on one ISP/power add capacity, not availability.
 
 ### Infra and env (2C)
@@ -467,8 +467,8 @@ Full inventory and action list: `docs/operations/MULTI_NODE_AUDIT.md`. Summary:
 ### Important multi-node caveats (read before active-active)
 
 - **Reasoning echo cache is per-process.** A tool follow-up that lands on another node loses the cached reasoning; entries with `reasoning_echo_required=true` may be rejected upstream (`reasoning_content must be passed back`). Use sticky routing by API key, pin those entries to one node, or move the cache to Redis.
-- **No graceful shutdown/drain.** There is no `SIGTERM`/`SIGINT` handler or `server.close()`. Restart/deploy cuts in-flight SSE; unsettled reservations are swept later; interrupted jobs re-run on the next interval (all jobs are idempotent). Plan restarts accordingly until a drain handler lands.
-- **Duitku sweep can make redundant gateway calls.** Two nodes ticking together may both call Duitku because `sweepStaleDuitkuPayments` does not claim rows first. DB effects remain single (idempotent), so this is a redundant external call, not double-credit. Fixing it requires editing the job body and is outside Phase 2.
+- **No full drain.** `apps/api/src/index.ts` handles `SIGTERM`/`SIGINT` and waits for settlements already in flight, but does not wait for open streams, so a restart or deploy still cuts them.
+- **Duitku sweep can make redundant gateway calls.** The job lease normally lets one node run each tick; calls overlap only when leases are off or a sweep outlasts the 48 s lease window, because `sweepStaleDuitkuPayments` does not claim rows first. DB effects remain single (idempotent).
 - **Redis and Nginx on Server 1 remain SPOFs.** If Server 1 dies, both nodes lose shared Redis and Nginx stops forwarding traffic. Two servers on the same ISP/power add capacity, not availability. Upgrade path: managed Redis and/or Cloudflare Tunnel with a connector per server.
 
 Full detail: `docs/operations/MULTI_NODE_AUDIT.md`.
@@ -490,7 +490,7 @@ Phase 2 adds **14 tests**: 10 in `lib/infra/job-lease.test.ts` (migration shape,
 
 ### Observed, not fixed
 
-- `sweepStaleDuitkuPayments` does not claim rows before calling the gateway (unlike `reconcileOpenPayments`), so two nodes in the same tick may both call Duitku. DB effects stay single (P13); this is a redundant external call, not a correctness bug. Fixing it means editing the job body, which Phase 2A forbids.
+- `sweepStaleDuitkuPayments` does not claim rows before calling the gateway (unlike `reconcileOpenPayments`). With leases off, or a sweep longer than the 48 s lease window, two nodes may both call Duitku. DB effects stay single (P13); this is a redundant external call only.
 - Graceful shutdown/drain (see above).
 - Reasoning echo cache is single-node (see above).
 - `checkProviderHealth` alert cooldown is per process; one lease avoids duplicates normally, but a lease hiccup can duplicate one alert.
@@ -538,7 +538,7 @@ Local config already set (gitignored):
 - `.env` → `ZENMUX_API_KEY`, `ANTHROPIC_DEFAULT_MODEL=deepseek-v4`
 - To use the edge locally, also set `ANTHROPIC_ENABLED=true` (route is unmounted otherwise).
 
-Phase 3 delivered (AGENTS.md §7):
+Phase 3 delivered:
 
 - Anthropic completion uses the pooled route plan and provider candidates.
 - All candidates use OpenAI translation in this phase; no `api_format`.
@@ -560,15 +560,15 @@ Pooling Phase 2 delivered (full notes: §7.5):
 - P13 audit: all five jobs are safe to run twice; no job body was rewritten.
 - `REQUIRE_REDIS` boot guard; multi-node state audit in `docs/operations/MULTI_NODE_AUDIT.md`.
 - Two-node Nginx example, Redis production config, deployment/env docs.
-- Multi-node known limits: reasoning echo cache is per process; no graceful shutdown yet; Redis and Nginx on Server 1 are SPOFs.
+- Multi-node known limits: reasoning echo cache is per process; streams are not drained on shutdown; Redis and Nginx on Server 1 are SPOFs.
 
-**No required protocol or pooling phase remains.** Pooling 1G is the final required cleanup, gated on production observation with `POOL_ENABLED=true`. Protocol Phase 5 (native Anthropic) is optional and has not started; it remains gated on the conditions in `AGENTS.md` §7 and owner approval.
+**No required protocol or pooling phase remains.** Pooling 1G is the final required cleanup, gated on production observation with `POOL_ENABLED=true`. Protocol Phase 5 (native Anthropic) is optional and has not started; it remains gated on an official Anthropic-compatible provider endpoint, a measured Claude Code task that translation fails, and owner approval.
 
 Phase 4 cross-track note: the protocol track was explicitly authorized to make minimal additive changes to `packages/db/src/schema.ts` (pool table only), one new migration, the pool seed, `domain/router.ts`, `domain/completion.ts`, and the two inference routes. `billing.ts`, `circuit-breaker.ts`, circuit/billing semantics, and the pooling Redis client were not changed.
 
 Before live E2E / production rollout:
 
-- `POOL_ENABLED=false` keeps legacy behavior; set it to `true` only after seeding `model_provider_pool` and verifying parity.
+- Pool routing is on unless `POOL_ENABLED=false`, and applies to a model once it has an enabled `model_provider_pool` row. Set `false` to keep legacy behavior until the pool is seeded and parity verified.
 - point the public model at ZenMux: base `https://zenmux.ai/api/v1`, provider model `deepseek/deepseek-v4.1-flash`, credential `env:ZENMUX_API_KEY`.
 
 Design around these upstream quirks:

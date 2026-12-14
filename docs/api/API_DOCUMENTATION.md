@@ -181,15 +181,15 @@ Generate a new API key for inference.
 | Field | Type | Description |
 |---|---|---|
 | `name` | `string` | **Required.** A descriptive name for the key. |
-| `expiresIn` | `string` | **Optional.** Expiration format: `"30d"`, `"90d"`, `"none"`, or ISO-8601 Date String. Default is `"none"`. |
+| `expiresIn` | `string` | **Optional.** One of `"none"`, `"30d"`, `"90d"`. Default is `"none"`. |
 
 **Response (201 Created)**
-*⚠️ Note: This is the ONLY time the full raw `key` is returned.*
+*⚠️ Note: The full raw `key` is returned only here and by rotation, once each.*
 ```json
 {
   "id": "550e8400-e29b-41d4-a716-446655440000",
   "name": "Production Key",
-  "prefix": "mp-a1b2c3d4",
+  "prefix": "mp-a1b2c3d",
   "key": "mp-a1b2c3d4e5f6...",
   "status": "active",
   "expires_at": "2026-10-10T00:00:00.000Z",
@@ -211,7 +211,7 @@ Retrieve a list of all API keys owned by the user.
     {
       "id": "550e8400-e29b-41d4-a716-446655440000",
       "name": "Production Key",
-      "prefix": "mp-a1b2c3d4",
+      "prefix": "mp-a1b2c3d",
       "status": "active",
       "expires_at": null,
       "last_used_at": "2026-09-09T12:00:00.000Z",
@@ -222,8 +222,22 @@ Retrieve a list of all API keys owned by the user.
 }
 ```
 
-### Revoke API Key
-Instantly revokes an API key.
+### Rotate API Key
+Creates a replacement key. The old key keeps working for a grace period.
+
+* **URL**: `/v1/keys/:id/rotate`
+* **Method**: `POST`
+* **Auth**: Session Token
+
+**Request Body** (optional)
+| Field | Type | Description |
+|---|---|---|
+| `gracePeriodSeconds` | `number` | `3600`, `86400` (default) or `604800`. |
+
+**Response (201 Created)**: the same fields as Create API Key, including the new raw `key`, plus `rotated_from` with the old key's `id` and `expires_at`.
+
+### Delete API Key
+Permanently deletes an API key.
 
 * **URL**: `/v1/keys/:id`
 * **Method**: `DELETE`
@@ -233,8 +247,7 @@ Instantly revokes an API key.
 ```json
 {
   "id": "550e8400-e29b-41d4-a716-446655440000",
-  "status": "revoked",
-  "revoked_at": "2026-09-10T00:00:00.000Z"
+  "deleted": true
 }
 ```
 
@@ -258,6 +271,8 @@ Retrieve the current credit balance of the user.
   "updated_at": "2026-09-10T05:00:00.000Z"
 }
 ```
+
+`updated_at` is `null` when the account has no balance record yet.
 
 ### Get Usage History
 Retrieve paginated inference usage records (requests, latency, tokens consumed).

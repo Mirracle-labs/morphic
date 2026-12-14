@@ -132,7 +132,7 @@ When this plan and your own judgment disagree, follow the plan and report the di
         `payment_channel_not_configured`. The owner did not add `DUITKU_PRIMARY_PAYMENT_METHOD` to `.env.test`; whether
         adding it makes them pass has not been tested. `gateway.test.ts` P2-04 was not investigated.
 - [x] Phase 7 — done 2026-11-30. Docs only; no tests, typecheck or database commands were run.
-      - Done: added Section 4 (Indonesian) at the end of `docs/HOW_TO_MIGRATE_N_SYNC_DB.md` and the one-line pointer at the
+      - Done: added Section 4 (Indonesian) at the end of `docs/operations/HOW_TO_MIGRATE_N_SYNC_DB.md` and the one-line pointer at the
         top of Section 0. No old line was removed. Before this plan update, `git diff --stat` showed that file and `CLAUDE.md`
         (changed on this branch before this phase, not touched).
       - The `antislop:antislop-copywriting` skill was not available.
@@ -276,9 +276,9 @@ These were checked against the code on 2026-11-27 (commit `d1be774`).
 | Drizzle `timestamp()` columns are read as JS `Date`, so today's sync cuts microseconds. | `deep-parity.ts:56` |
 | `assertPrimaryNotBehind` and `readFreshness` are **exported** (since Phase 1; they were not at `d1be774`). | `sync.ts` |
 | `startAudit({ operation, flags, sourceUrl, destinationUrl, details })` writes the audit chain. | `packages/db/src/audit-report.ts` |
-| API sync wiring: `runExclusiveSync`, `createTargetedSyncQueue`, `scheduleTargetedSync`, `checkSyncOnWriteEnabled` in `apps/api/src/lib/db-sync-queue.ts`; `runFallbackSyncJob(trigger, deps)` and `logStartupConfig` in `apps/api/src/lib/db-failover-monitor.ts` (boot call at line ~302); periodic call in `apps/api/src/index.ts:128`. | `apps/api/src/lib/` |
-| `dbSyncTracker.block(label, fields, err)` always logs `reason=primary-behind`. | `apps/api/src/lib/db-sync-log.ts` |
-| Integration tests use three local DBs `morphic_a_test`, `morphic_local_test`, `morphic_b_test` (derived from `.env.test` `DATABASE_URL`) and skip when they are missing. | `apps/api/src/lib/db-switch.integration.test.ts` |
+| API sync wiring: `runExclusiveSync`, `createTargetedSyncQueue`, `scheduleTargetedSync`, `checkSyncOnWriteEnabled` in `apps/api/src/lib/db-sync/db-sync-queue.ts`; `runFallbackSyncJob(trigger, deps)` and `logStartupConfig` in `apps/api/src/lib/db-sync/db-failover-monitor.ts` (boot call at line ~302); periodic call in `apps/api/src/index.ts:128`. | `apps/api/src/lib/` |
+| `dbSyncTracker.block(label, fields, err)` always logs `reason=primary-behind`. | `apps/api/src/lib/db-sync/db-sync-log.ts` |
+| Integration tests use three local DBs `morphic_a_test`, `morphic_local_test`, `morphic_b_test` (derived from `.env.test` `DATABASE_URL`) and skip when they are missing. | `apps/api/src/lib/db-sync/db-switch.integration.test.ts` |
 | Tests run against **native** Postgres in WSL (Ubuntu 24.04): cluster `16 main`, port 5432, data `/var/lib/postgresql/16/main`. It does not start automatically (WSL runs without systemd). Docker is not used. Whether role `morphic` and the `morphic_*_test` DBs exist is checked in H1. | `pg_lsclusters` |
 | The API already queries the active DB **every 60 s** (`sweep-expired-reservations`, `duitku-stale-sweep`). Neon never scales to zero while the API runs, so a connected replication subscriber adds **no** compute hours. | `apps/api/src/index.ts` |
 
@@ -818,7 +818,7 @@ cold before it copies. No data loss follows from this issue as long as the URLs 
 2. `packages/db/src/cli-switch-to-cold.ts` (created in Phase 4; if it does not exist yet, change 4.4 steps 6 and 10 instead):
    put `report.warnings` into the `details` of `audit.finish` in both the dry-run exit and the final `succeeded` call.
    If a later step fails, put them into the `failed` call too. A warning alone does not stop the run: step 7 continues.
-3. `apps/api/src/lib/db-mirror.integration.test.ts` (Phase 6): the existing tests need no change. To test the fix, add an
+3. `apps/api/src/lib/db-sync/db-mirror.integration.test.ts` (Phase 6): the existing tests need no change. To test the fix, add an
    option such as `beforeSourceCommit?: () => Promise<void>` to `CloneOptions`, call it just before `src commit`, and use it to
    end the source backend with `pg_terminate_backend`. Expect: the call resolves, `committed === true`, `warnings.length === 1`,
    and the destination matches the source. Compare after the call, on new connections. Update the test count in Phase 6 Acceptance.
@@ -1158,13 +1158,13 @@ In the root `package.json` → `scripts`, add:
 
 **Scope**
 - READ: `apps/api/**`, `packages/db/**`
-- WRITE: create `apps/api/src/lib/sync-engine.ts` and `apps/api/src/lib/db-mirror-monitor.ts`;
-  edit `apps/api/src/lib/db-sync-queue.ts`, `apps/api/src/lib/db-failover-monitor.ts`, `apps/api/src/lib/db-sync-log.ts`
+- WRITE: create `apps/api/src/lib/db-sync/sync-engine.ts` and `apps/api/src/lib/db-sync/db-mirror-monitor.ts`;
+  edit `apps/api/src/lib/db-sync/db-sync-queue.ts`, `apps/api/src/lib/db-sync/db-failover-monitor.ts`, `apps/api/src/lib/db-sync/db-sync-log.ts`
   only in the places listed below
 - FORBIDDEN: `apps/web/**`; `apps/api/src/index.ts`; route handlers; any other file
 
 **Steps**
-1. Create `apps/api/src/lib/sync-engine.ts` (no imports, so it cannot create an import cycle):
+1. Create `apps/api/src/lib/db-sync/sync-engine.ts` (no imports, so it cannot create an import cycle):
    ```ts
    export type SyncEngine = 'legacy' | 'replication';
 
@@ -1179,7 +1179,7 @@ In the root `package.json` → `scripts`, add:
      `` `🚨 [DB SYNC] Mirror ke Postgres lokal bermasalah (${reason}). Lihat log [db-sync] BLOCKED.` ``
      with the same payload plus `reason`.
    - Change nothing else in this file.
-3. Create `apps/api/src/lib/db-mirror-monitor.ts`:
+3. Create `apps/api/src/lib/db-sync/db-mirror-monitor.ts`:
    ```ts
    import { MirrorBlockedError, checkMirrorStatus, getDbFailoverState, getFallbackConnectionString, type MirrorStatus } from '@morphic/db';
    import { consoleSyncLogger, dbSyncTracker, type SyncLogger, type SyncTracker } from './db-sync-log';
@@ -1299,7 +1299,7 @@ In the root `package.json` → `scripts`, add:
 
 **Scope**
 - READ: `apps/api/**`, `packages/db/**`
-- WRITE: create `apps/api/src/lib/db-mirror.integration.test.ts` only
+- WRITE: create `apps/api/src/lib/db-sync/db-mirror.integration.test.ts` only
 - RUN: `pnpm --filter @morphic/api test`
 - Precondition (done by the human, Phase 8 step H1): the test Postgres runs with `wal_level=logical`, and the three
   `morphic_*_test` DBs exist and are migrated. If not, the test must **skip**, not fail. Report that it skipped.
@@ -1367,14 +1367,14 @@ the failing test and error. Do not edit `packages/db/**` in this phase.
 
 **Scope**
 - READ: `docs/**`, `packages/db/**`
-- WRITE: `docs/HOW_TO_MIGRATE_N_SYNC_DB.md` only (add a new section; do not delete old sections)
+- WRITE: `docs/operations/HOW_TO_MIGRATE_N_SYNC_DB.md` only (add a new section; do not delete old sections)
 
 **Steps**
 1. Add `## Section 4 — Mirror replication + switch-to-cold (DB_SYNC_ENGINE=replication)` at the end, **in Indonesian**, matching
    the style of Section 0 (short numbered steps, commands in code blocks).
 2. Content = Phase 8 runbook steps H0–H5, M1–M7 and "Migrations from now on", the env var table from Section 10 of this plan,
    and the blocked-reason table from Section 11.
-3. At the top of Section 0, add one line: `> Bila DB_SYNC_ENGINE=replication, pakai Section 4.`
+3. At the top of Section 0, add one line: `> If DB_SYNC_ENGINE=replication, use Section 4.`
 4. If the `antislop:antislop-copywriting` skill is available, follow it for this text.
 
 **Acceptance**: `git diff --stat` shows only that file.

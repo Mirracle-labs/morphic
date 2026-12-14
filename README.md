@@ -16,25 +16,25 @@ models (DeepSeek, Qwen, Kimi, and more) from one account and one credit system.
 
 ## Environment & Quick Start
 
-Morphic menyediakan 2 environment terpisah yang aman dan mudah di-switch:
-- **Development (`.env.development`)**: Web di `http://localhost:3000`, API di `http://localhost:8787`, payment sandbox (Duitku & PayPal sandbox).
-- **Production (`.env.production`)**: Domain produksi `https://morphic-api.web.id`, port 3001 (VPS behind reverse proxy), payment live.
+Morphic has two separate environments that you can switch between:
+- **Development (`.env.development`)**: web at `http://localhost:3000`, API at `http://localhost:8787`, sandbox payments (Duitku and PayPal sandbox).
+- **Production (`.env.production`)**: production domain `https://morphic-api.web.id`, port 3001 (VPS behind a reverse proxy), live payments.
 
 ```bash
-# 1. Switch ke Development environment
+# 1. Switch to the development environment
 pnpm env:dev
 
-# Periksa status environment aktif kapan saja
+# Show the active environment at any time
 pnpm env:status
 
-# 2. Jalankan database & dev server
+# 2. Start the database and dev servers
 pnpm install
 pnpm db:migrate && pnpm db:seed
 pnpm dev                   # web :3000, api :8787
 
-# 3. Jalankan pengujian (Testing)
-pnpm test:web              # unit test frontend
-pnpm test:api              # test guard & unit test API
+# 3. Run the tests
+pnpm test:web              # frontend unit tests
+pnpm test:api              # API tests against a real database: use a disposable one (.env.test)
 ```
 
 First admin: sign in once with Google, then run

@@ -1,21 +1,21 @@
-# Morphic Gateway — VPS Deployment & Reverse Proxy Guide
+# Morphic Gateway — VPS Deployment and Reverse Proxy Guide
 
-Panduan konfigurasi VPS untuk produksi mandiri (self-hosted VPS) tanpa Cloudflare CDN,
-termasuk deployment dua node (multi-server) dari Pooling Phase 2.
+VPS configuration for self-hosted production without the Cloudflare CDN,
+including the two-node (multi-server) deployment from Pooling Phase 2.
 
 ---
 
-## 1. Topologi & Arsitektur Jaringan
+## 1. Topology and network architecture
 
-### 1.1 Satu node (baseline)
+### 1.1 One node (baseline)
 
-- **API Process**: Mengikat (bind) hanya ke loopback lokal `127.0.0.1:3001` (atau port yang ditentukan). Jangan pernah membuka port Node.js langsung ke internet publik.
-- **TLS Termination**: Nginx bertindak sebagai reverse proxy dan mengakhiri TLS pada port **443** (HTTPS).
-  * *Catatan Penting PayPal*: Webhook PayPal **hanya** dikirimkan ke port 443 dengan sertifikat SSL/TLS valid (misalnya Let's Encrypt / Certbot).
-- **Satu instance**: Jalankan **satu instance** API Node.js di VPS (via systemd atau PM2).
-- **Redis wajib untuk multi-node**: `REDIS_URL` harus aktif. Tanpa Redis, rate limiter, concurrency slot, dan circuit breaker jatuh ke state per-proses yang tidak sinkron dan hilang saat restart.
+- **API process**: listens on `API_PORT` (default `8787`); the examples below use `3001`. The server sets no bind address, so it listens on **all interfaces**. Close the port with the firewall so that only Nginx can reach it.
+- **TLS termination**: Nginx is the reverse proxy and terminates TLS on port **443** (HTTPS).
+  * *PayPal note*: PayPal webhooks are delivered **only** to port 443 with a valid SSL/TLS certificate (for example Let's Encrypt / Certbot).
+- **One instance**: run **one instance** of the Node.js API on the VPS (systemd or PM2).
+- **Redis is required for multi-node**: `REDIS_URL` must be set. Without Redis, the rate limiter, concurrency slots and circuit breaker fall back to per-process state that is not shared and is lost on restart.
 
-### 1.2 Dua node (Pooling Phase 2)
+### 1.2 Two nodes (Pooling Phase 2)
 
 ```
                         ┌──────────────────────────────┐
@@ -34,44 +34,44 @@ Internet ── 443 ──────► │ Server 1                     │
                               Neon Postgres (external)
 ```
 
-- Kedua node memakai **`DATABASE_URL` yang identik** (Neon butuh **tidak ada** tunnel) dan **`.env` yang identik** (secret, kunci provider, payment config).
-- Redis dishare lewat **private link** (Tailscale lebih disarankan, atau WireGuard). Redis **tidak pernah** dibuka ke publik.
-- Background job memakai tabel `job_leases` di Postgres, jadi tiap interval hanya satu node yang menjalankan job (`JOB_LEASE_ENABLED=true`, default).
-- Server 2 mulai sebagai upstream `backup` di Nginx. Setelah observasi, baru dipromosikan menjadi active-active.
+- Both nodes use the **same `DATABASE_URL`** (Neon needs **no** tunnel) and the **same `.env`** (secrets, provider keys, payment config).
+- Redis is shared over a **private link** (Tailscale preferred, or WireGuard). Redis is **never** exposed to the public.
+- Background jobs use the `job_leases` table in Postgres, so each interval runs a job on one node only (`JOB_LEASE_ENABLED=true`, the default).
+- Server 2 starts as a `backup` upstream in Nginx. After observation it can be promoted to active-active.
 
-> **Penting — availability:** Nginx **dan** Redis di Server 1 tetap **single point of failure**.
-> Dua server di ISP/daya yang sama menambah **kapasitas**, bukan **availability**.
-> Upgrade path: managed Redis (replikasi) dan/atau Cloudflare Tunnel dengan satu connector
-> per server. Detail audit: `docs/operations/MULTI_NODE_AUDIT.md`.
+> **Availability:** Nginx **and** Redis on Server 1 remain **single points of failure**.
+> Two servers on the same ISP and power add **capacity**, not **availability**.
+> Upgrade path: managed Redis (with replication) and/or Cloudflare Tunnel with one connector
+> per server. Audit details: `docs/operations/MULTI_NODE_AUDIT.md`.
 
 ---
 
-## 2. Konfigurasi Nginx
+## 2. Nginx configuration
 
-### 2.1 Satu node
+### 2.1 One node
 
-Tambahkan blok konfigurasi reverse proxy berikut pada server block Nginx Anda:
+Add this reverse proxy block to your Nginx server block:
 
 ```nginx
 location / {
-    proxy_pass http://127.0.0.1:3001;          # Arahkan ke port internal Morphic API
+    proxy_pass http://127.0.0.1:3001;          # The internal Morphic API port
     proxy_set_header Host $host;
     proxy_set_header X-Real-IP $remote_addr;
 
-    # PENTING: Timpa (overwrite) X-Forwarded-For dengan IP koneksi nyata ($remote_addr).
-    # Jangan gunakan $proxy_add_x_forwarded_for karena klien luar dapat menyuntikkan IP palsu
-    # di awal header untuk mengelabui rate limiter atau bypass IP filter.
+    # IMPORTANT: overwrite X-Forwarded-For with the real connection IP ($remote_addr).
+    # Do not use $proxy_add_x_forwarded_for: an outside client could inject a fake IP
+    # at the start of the header to fool the rate limiter or bypass an IP filter.
     proxy_set_header X-Forwarded-For $remote_addr;
 
-    # Beri tahu API bahwa request asli masuk lewat HTTPS
+    # Tell the API the original request came over HTTPS
     proxy_set_header X-Forwarded-Proto $scheme;
 
-    # Kosongkan / hapus header CF-Connecting-IP dari klien luar.
-    # Karena deployment ini tidak menggunakan Cloudflare, header ini bisa dipalsukan oleh penyerang
-    # jika tidak dibersihkan di level reverse proxy Nginx.
+    # Clear the CF-Connecting-IP header sent by outside clients.
+    # This deployment does not use Cloudflare, so an attacker could forge the header
+    # unless the reverse proxy removes it.
     proxy_set_header CF-Connecting-IP "";
 
-    # Konfigurasi buffer & timeout standar
+    # Standard buffer and timeout settings
     proxy_http_version 1.1;
     proxy_set_header Connection "";
     proxy_connect_timeout 15s;
@@ -80,15 +80,15 @@ location / {
 }
 ```
 
-### 2.2 Dua node (upstream)
+### 2.2 Two nodes (upstream)
 
-Gunakan file contoh lengkap: **`deploy/nginx/morphic-multi-node.conf.example`**. Inti konfigurasinya:
+Use the complete example file: **`deploy/nginx/morphic-multi-node.conf.example`**. The core of it:
 
 ```nginx
 upstream morphic_api {
     least_conn;
     server 100.64.0.1:3001 max_fails=3 fail_timeout=10s;          # Server 1
-    server 100.64.0.2:3001 backup max_fails=3 fail_timeout=10s;   # Server 2 (awal)
+    server 100.64.0.2:3001 backup max_fails=3 fail_timeout=10s;   # Server 2 (at first)
     keepalive 32;
 }
 
@@ -103,48 +103,48 @@ location / {
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_set_header CF-Connecting-IP "";
 
-    # SSE: jangan buffer response.
+    # SSE: do not buffer responses.
     proxy_buffering off;
     proxy_cache off;
 
     proxy_connect_timeout 15s;
-    # Harus >= UPSTREAM_TOTAL_TIMEOUT_MS + 30 detik.
+    # Must be >= UPSTREAM_TOTAL_TIMEOUT_MS + 30 seconds.
     proxy_send_timeout 330s;
     proxy_read_timeout 330s;
 
-    # HANYA error/timeout. JANGAN tambahkan `non_idempotent`: retry POST
-    # /v1/chat/completions bisa mengirim completion dua kali (double cost +
-    # risiko double-billing).
+    # ONLY error/timeout. Do NOT add `non_idempotent`: retrying POST
+    # /v1/chat/completions can send a completion twice (double cost and
+    # risk of double billing).
     proxy_next_upstream error timeout;
 }
 ```
 
-### 2.3 Penjelasan header
+### 2.3 The headers
 
-1. `proxy_pass http://…`: Meneruskan traffic ke API internal (loopback atau private link).
-2. `proxy_set_header Host $host`: Menyampaikan nama domain yang diminta klien.
-3. `proxy_set_header X-Real-IP $remote_addr`: Alamat IP klien terluar yang terhubung ke Nginx.
-4. `proxy_set_header X-Forwarded-For $remote_addr`: Menimpa header hop dengan IP remote asli Nginx. Ini mencegah penyerang mengirim `X-Forwarded-For: 1.1.1.1` buatan sendiri.
-5. `proxy_set_header X-Forwarded-Proto $scheme`: Menyampaikan protokol (`https`) ke API Hono.
-6. `proxy_set_header CF-Connecting-IP ""`: Menghapus header Cloudflare palsu.
-7. `proxy_buffering off`: Wajib untuk SSE/streaming (`/v1/chat/completions`, `/v1/messages`).
-8. `proxy_next_upstream error timeout`: Retry hanya jika koneksi gagal/timeout. Nginx tidak me-retry method non-idempotent (POST/PATCH) secara default; menambahkan `non_idempotent` akan mengaktifkannya dan berbahaya untuk billing.
-
----
-
-## 3. Private link antar node
-
-- **Tailscale (disarankan)**: instal di kedua server, gunakan IP `100.x` untuk upstream Nginx dan `REDIS_URL`/bind address Redis. Traffic terenkripsi dan tidak perlu membuka port ke publik.
-- **WireGuard**: alternatif setara; pastikan hanya subnet privat yang di-route.
-- Neon **tidak butuh tunnel**: koneksi keluar HTTPS/WebSocket ke Neon. `DATABASE_URL` identik di kedua node.
-- `.env` kedua node harus identik untuk semua secret (provider encryption key, payment credentials, alert tokens). Jangan menyalin `.env` lewat channel tidak aman.
-- Redis **hanya** listen di interface private link, bukan `0.0.0.0` publik.
+1. `proxy_pass http://…`: forwards traffic to the internal API (loopback or private link).
+2. `proxy_set_header Host $host`: passes on the domain the client asked for.
+3. `proxy_set_header X-Real-IP $remote_addr`: the IP of the outermost client connected to Nginx.
+4. `proxy_set_header X-Forwarded-For $remote_addr`: overwrites the hop header with the real remote IP seen by Nginx, so an attacker cannot send their own `X-Forwarded-For: 1.1.1.1`.
+5. `proxy_set_header X-Forwarded-Proto $scheme`: passes the protocol (`https`) to the Hono API.
+6. `proxy_set_header CF-Connecting-IP ""`: removes a forged Cloudflare header.
+7. `proxy_buffering off`: required for SSE streaming (`/v1/chat/completions`, `/v1/messages`).
+8. `proxy_next_upstream error timeout`: retry only on connection failure or timeout. By default Nginx does not retry non-idempotent methods (POST/PATCH); adding `non_idempotent` enables that and is dangerous for billing.
 
 ---
 
-## 4. Redis untuk produksi / multi-node
+## 3. Private link between nodes
 
-Konfigurasi minimum:
+- **Tailscale (recommended)**: install on both servers and use the `100.x` addresses for the Nginx upstream and for `REDIS_URL` / the Redis bind address. Traffic is encrypted and no public port is needed.
+- **WireGuard**: an equal alternative; make sure only the private subnet is routed.
+- Neon **needs no tunnel**: the connection is outbound HTTPS/WebSocket. `DATABASE_URL` is the same on both nodes.
+- `.env` must be the same on both nodes for every secret (provider encryption key, payment credentials, alert tokens). Do not copy `.env` over an insecure channel.
+- Redis listens **only** on the private link interface, not on a public `0.0.0.0`.
+
+---
+
+## 4. Redis for production and multi-node
+
+Minimum configuration:
 
 ```conf
 bind 100.64.0.1 127.0.0.1
@@ -156,92 +156,92 @@ save ""
 appendonly no
 ```
 
-- `requirepass`: wajib. Jangan pernah menjalankan Redis tanpa password di VPS.
-- `maxmemory 32mb --maxmemory-policy allkeys-lru`: cukup untuk rate-limit counter, concurrency sorted set, circuit hash, trial key, dan alert cooldown pada skala saat ini.
-- `--save ""`: tanpa snapshot. Restart Redis menghapus state (counter/circuit reset) — ini disengaja. Jangan menambah persistence hanya untuk "mempertahankan" counter rate limit.
-- **Monitor `evicted_keys` dan pastikan tetap 0.** Eviction diam-diam menghapus counter/state:
+- `requirepass`: required. Never run Redis without a password on a VPS.
+- `maxmemory 32mb --maxmemory-policy allkeys-lru`: enough for rate limit counters, the concurrency sorted set, the circuit hash, trial keys and alert cooldowns at the current scale.
+- `--save ""`: no snapshots. Restarting Redis clears state (counters and circuits reset), which is intended. Do not add persistence only to keep rate limit counters.
+- **Watch `evicted_keys` and keep it at 0.** Eviction silently removes counters and state:
   ```bash
   redis-cli -a "$REDIS_PASSWORD" INFO stats | grep evicted_keys
   redis-cli -a "$REDIS_PASSWORD" INFO memory | grep -E 'used_memory|maxmemory'
   redis-cli -a "$REDIS_PASSWORD" INFO keyspace
   ```
-  Jika `evicted_keys` naik, naikkan `maxmemory` atau kurangi key TTL — jangan biarkan eviction berjalan.
-- Redis adalah **SPOF** selama berada di Server 1. Jika Redis mati, API tetap melayani (fail-open: limit/circuit tidak ditegakkan), tetapi state bersama hilang sampai Redis kembali.
-- **Redis lewat tunnel** (Tailscale/WireGuard): set `REDIS_COMMAND_TIMEOUT_MS=250` (default klien 100 ms terlalu agresif untuk round-trip tunnel). `REDIS_CONNECT_TIMEOUT_MS=1000` tetap.
+  If `evicted_keys` grows, raise `maxmemory` or shorten key TTLs. Do not let eviction continue.
+- Redis is a **SPOF** while it lives on Server 1. If it dies, the API keeps serving (fail open: limits and circuits are not enforced), but shared state is gone until Redis returns.
+- **Redis over a tunnel** (Tailscale/WireGuard): set `REDIS_COMMAND_TIMEOUT_MS=250` (the client default of 100 ms is too aggressive for a tunnel round trip). Keep `REDIS_CONNECT_TIMEOUT_MS=1000`.
 
-### 4.1 docker-compose (local dev)
+### 4.1 docker-compose (local development)
 
-`docker-compose.yml` menjalankan Redis dengan:
+`docker-compose.yml` runs Redis with:
 
 - `--maxmemory 32mb --maxmemory-policy allkeys-lru --save ""`
-- `requirepass` dari `REDIS_PASSWORD` (default lokal: `morphic`)
-- port dipublikasikan **hanya ke `127.0.0.1`**
-- healthcheck terautentikasi
+- `requirepass` from `REDIS_PASSWORD` (local default: `morphic`)
+- the port published on **`127.0.0.1` only**
+- an authenticated healthcheck
 
-`REDIS_URL` untuk service `api` otomatis memakai password yang sama. Jika `REDIS_PASSWORD` mengandung karakter khusus, URL-encode di `REDIS_URL` (contoh `p@ss` → `p%40ss`). Konfigurasi ini untuk lokal; produksi memakai private link dan secret yang kuat.
+`REDIS_URL` of the `api` service uses the same password automatically. If `REDIS_PASSWORD` has special characters, URL-encode it in `REDIS_URL` (for example `p@ss` → `p%40ss`). This configuration is for local use; production uses a private link and a strong secret.
 
 ---
 
-## 5. Environment wajib untuk deployment rumah / multi-node
+## 5. Required environment for home-server and multi-node deployments
 
-| Variable | Nilai | Kenapa |
+| Variable | Value | Why |
 |---|---|---|
-| `NODE_ENV` | `production` | Validasi config payment, perilaku produksi |
-| `DATABASE_URL` | sama di kedua node | Neon, tanpa tunnel |
-| `REDIS_URL` | `redis://:<password>@<private-ip>:6379` | State bersama |
-| `REDIS_PASSWORD` | strong secret | `requirepass` (compose/produksi) |
-| `REDIS_COMMAND_TIMEOUT_MS` | `250` | Redis lewat tunnel |
-| `REQUIRE_REDIS` | `true` (multi-node) | Gagal boot jika `REDIS_URL` kosong, bukan diam-diam per-proses |
-| `JOB_LEASE_ENABLED` | `true` (default) | Satu node per interval untuk 5 background job |
-| `UPSTREAM_TOTAL_TIMEOUT_MS` | `300000` | Timeout total per attempt; TTL concurrency slot diturunkan dari nilai ini |
-| `UPSTREAM_TTFB_TIMEOUT_MS` | `15000` (default) | Streaming TTFB |
+| `NODE_ENV` | `production` | Payment config validation, production behaviour |
+| `DATABASE_URL` | same on both nodes | Neon, no tunnel |
+| `REDIS_URL` | `redis://:<password>@<private-ip>:6379` | Shared state |
+| `REDIS_PASSWORD` | strong secret | `requirepass` (compose and production) |
+| `REDIS_COMMAND_TIMEOUT_MS` | `250` | Redis over a tunnel |
+| `REQUIRE_REDIS` | `true` (multi-node) | Fail at boot when `REDIS_URL` is empty, instead of silently running per process |
+| `JOB_LEASE_ENABLED` | `true` (default) | One node per interval for the background jobs |
+| `UPSTREAM_TOTAL_TIMEOUT_MS` | `300000` | Total timeout per attempt; the concurrency slot TTL is derived from it |
+| `UPSTREAM_TTFB_TIMEOUT_MS` | `15000` (default) | Streaming time to first byte |
 | `ANTHROPIC_TOTAL_TIMEOUT_MS` | `180000` (default) | `/v1/messages` |
 
-Catatan:
+Notes:
 
-- `UPSTREAM_TOTAL_TIMEOUT_MS` **harus diset eksplisit** di env home-server (mis. `300000`). Nilai ini menentukan TTL slot concurrency (`ceil(total/1000) + 61` detik); jika terlalu kecil, slot bisa kedaluwarsa saat request masih berjalan.
-- `proxy_read_timeout` Nginx harus **≥ `UPSTREAM_TOTAL_TIMEOUT_MS` + 30 s** (300000 ms → 330 s).
-- `JOB_LEASE_ENABLED=false` hanya untuk single-node escape hatch. Jangan dipakai bersama multi-node atau PM2 cluster mode.
-- `REQUIRE_REDIS=true` wajib untuk dua node: tanpa itu, salah konfigurasi akan diam-diam menjalankan limit/circuit per node.
-
----
-
-## 6. Graceful shutdown (status saat ini)
-
-`apps/api/src/index.ts` **belum** menangani `SIGTERM`/`SIGINT`, belum memanggil `server.close()`, dan belum melakukan drain request in-flight. Saat restart/deploy:
-
-- Stream SSE yang sedang berjalan terputus.
-- Reservation yang belum di-settle akan dirilis oleh sweep berikutnya (bisa di node lain).
-- Job yang terhenti setelah mengambil lease akan dijalankan ulang pada interval berikutnya (semua job idempotent).
-
-Rekomendasi (belum diimplementasikan, di luar scope Phase 2): handler `SIGTERM` yang menghentikan interval, `server.close()`, menunggu request in-flight (maksimal ~60 detik atau `UPSTREAM_TOTAL_TIMEOUT_MS`), lalu menutup koneksi Redis dan keluar. Atur timeout stop systemd/PM2/compose lebih besar dari `proxy_read_timeout` Nginx. Detail: `docs/operations/MULTI_NODE_AUDIT.md` §4.
+- Set `UPSTREAM_TOTAL_TIMEOUT_MS` **explicitly** on a home server (for example `300000`). It decides the concurrency slot TTL (`ceil(total/1000) + 61` seconds); if it is too small, a slot can expire while its request is still running.
+- Nginx `proxy_read_timeout` must be **≥ `UPSTREAM_TOTAL_TIMEOUT_MS` + 30 s** (300000 ms → 330 s).
+- `JOB_LEASE_ENABLED=false` is only an escape hatch for a single node. Do not use it with multi-node or PM2 cluster mode.
+- `REQUIRE_REDIS=true` is required for two nodes: without it, a configuration mistake silently runs limits and circuits per node.
 
 ---
 
-## 7. Batasan penting multi-node
+## 6. Shutdown behaviour
 
-Baca bagian ini sebelum memindahkan Server 2 dari `backup` menjadi active-active.
+On `SIGTERM` or `SIGINT`, `apps/api/src/index.ts` calls `server.close()`, waits for billing settlements already in flight (at most 10 seconds), then exits. It does **not** wait for open requests or streams. On restart or deploy:
 
-- **Reasoning echo cache masih per-process.** Cache Phase 4 (`domain/anthropic/reasoning-cache.ts`) tidak dibagi antar node. Follow-up tool yang mendarat di node lain kehilangan reasoning yang di-cache; entry dengan `reasoning_echo_required=true` bisa ditolak upstream (`reasoning_content must be passed back`). Sementara gunakan sticky routing per API key, pin traffic tersebut ke satu node, atau pindahkan cache ke Redis.
-- **Belum ada graceful shutdown/drain.** `apps/api/src/index.ts` belum menangani `SIGTERM`/`SIGINT` atau `server.close()`. Restart/deploy memutus SSE yang sedang berjalan; reservation yang belum settle akan dirilis sweep berikutnya; job yang terhenti akan dijalankan ulang pada interval berikutnya (semua job idempotent). Rencanakan restart di luar jam sibuk sampai handler drain diimplementasikan.
-- **`sweepStaleDuitkuPayments` bisa memanggil gateway dua kali.** Dua node yang tick bersamaan dapat sama-sama memanggil Duitku karena sweep ini tidak melakukan `claimPayment` lebih dulu. Efek database tetap sekali (idempotent), jadi ini redundant external call, bukan double-credit. Perbaikan memerlukan perubahan body job dan berada di luar scope Phase 2.
-- **Redis dan Nginx di Server 1 tetap SPOF.** Jika Server 1 mati, kedua node kehilangan Redis bersama dan Nginx tidak bisa meneruskan traffic. Dua server di ISP/power yang sama menambah kapasitas, bukan availability. Upgrade path: managed Redis dan/atau Cloudflare Tunnel dengan connector di tiap server.
+- SSE streams in progress are cut.
+- A reservation that was not settled is released by a later sweep (possibly on another node).
+- A job that stopped after taking a lease runs again at the next interval (all jobs are idempotent).
 
-Detail lengkap: `docs/operations/MULTI_NODE_AUDIT.md`.
+A full drain of in-flight requests is not implemented. Restart outside busy hours. Background: `docs/operations/MULTI_NODE_AUDIT.md` §4.
 
-## 8. Checklist Sebelum Go-Live di VPS
+---
 
-1. [ ] Sertifikat SSL/TLS aktif pada domain dan listen di port 443.
-2. [ ] API terikat ke `127.0.0.1`, firewall VPS (UFW) menutup port internal (3001).
-3. [ ] `REDIS_URL` terhubung ke Redis dengan password; Redis hanya di private link.
-4. [ ] `REQUIRE_REDIS=true` untuk multi-node; log boot tidak berisi `[ratelimit] REDIS_URL unset`.
-5. [ ] `JOB_LEASE_ENABLED=true`; verifikasi tiap job berjalan sekali per interval di kedua node.
-6. [ ] `evicted_keys` tetap `0` setelah load test.
-7. [ ] `UPSTREAM_TOTAL_TIMEOUT_MS` diset eksplisit dan `proxy_read_timeout` ≥ nilai itu + 30 s.
-8. [ ] Nginx: `proxy_buffering off`, `proxy_next_upstream error timeout` (tanpa `non_idempotent`).
-9. [ ] `NODE_ENV=production` dan `PAYPAL_ENVIRONMENT=live` terpasang.
-10. [ ] Webhook URL terdaftar di PayPal Live REST App: `https://<api-domain>/webhooks/paypal`.
-11. [ ] Periksa log boot API: pastikan tidak ada peringatan loopback IP `[ip] client IP resolved to loopback...`.
-12. [ ] Server 2 dimulai sebagai `backup`; promosi active-active setelah observasi.
-13. [ ] SPOF Nginx + Redis di Server 1 diterima secara tertulis (atau upgrade ke managed Redis/Cloudflare Tunnel).
-14. [ ] Keputusan untuk reasoning echo cache (sticky session / Redis / pin ke satu node) sebelum traffic `reasoning_echo_required` diarahkan ke dua node.
+## 7. Multi-node limits
+
+Read this before moving Server 2 from `backup` to active-active.
+
+- **The reasoning echo cache is per process.** The Phase 4 cache (`domain/anthropic/reasoning-cache.ts`) is not shared between nodes. A tool follow-up that lands on the other node loses the cached reasoning; an entry with `reasoning_echo_required=true` can be rejected upstream (`reasoning_content must be passed back`). For now use sticky routing per API key, pin that traffic to one node, or move the cache to Redis.
+- **Streams are not drained on shutdown** (see section 6).
+- **`sweepStaleDuitkuPayments` can call the gateway twice.** Normally the job lease lets only one node run each tick. Two nodes can overlap when leases are off (`JOB_LEASE_ENABLED=false`) or one sweep runs longer than the lease window (48 s), because this sweep does not `claimPayment` first. The database effect still happens once (idempotent), so it is a redundant external call, not a double credit.
+- **Redis and Nginx on Server 1 remain SPOFs.** If Server 1 dies, both nodes lose shared Redis and Nginx cannot forward traffic. Upgrade path: managed Redis and/or Cloudflare Tunnel with a connector on each server.
+
+Full details: `docs/operations/MULTI_NODE_AUDIT.md`.
+
+## 8. Go-live checklist on the VPS
+
+1. [ ] An SSL/TLS certificate is active on the domain, listening on port 443.
+2. [ ] The VPS firewall (UFW) blocks the API port from the internet. With two nodes, only the private link can reach it.
+3. [ ] `REDIS_URL` reaches Redis with a password; Redis is on the private link only.
+4. [ ] `REQUIRE_REDIS=true` for multi-node; the boot log has no `[ratelimit] REDIS_URL unset`.
+5. [ ] `JOB_LEASE_ENABLED=true`; each job runs once per interval across both nodes.
+6. [ ] `evicted_keys` stays `0` after a load test.
+7. [ ] `UPSTREAM_TOTAL_TIMEOUT_MS` is set explicitly and `proxy_read_timeout` ≥ that value + 30 s.
+8. [ ] Nginx: `proxy_buffering off`, `proxy_next_upstream error timeout` (no `non_idempotent`).
+9. [ ] `NODE_ENV=production` and `PAYPAL_ENVIRONMENT=live` are set.
+10. [ ] The webhook URL is registered in the PayPal Live REST App: `https://<api-domain>/webhooks/paypal`.
+11. [ ] The API boot log has no loopback IP warning (`[ip] client IP resolved to loopback...`).
+12. [ ] Server 2 starts as `backup`; promote to active-active after observation.
+13. [ ] The Nginx and Redis SPOF on Server 1 is accepted in writing (or upgrade to managed Redis / Cloudflare Tunnel).
+14. [ ] A decision on the reasoning echo cache (sticky session / Redis / pin to one node) before `reasoning_echo_required` traffic goes to two nodes.
