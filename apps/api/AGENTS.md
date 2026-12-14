@@ -1,7 +1,6 @@
 # AGENTS.md — Morphic API Protocol Track
 
 Status: Protocol Phases 0–4, Pooling Phases 0/0.5/1A–1F, and Pooling Phase 2 (A/B/C, multi-server) complete. Pooling 1G is deferred until 1E runs in production. Protocol Phase 5 (native Anthropic) is not started.
-Repo: `/home/rose/projects/morphic`.
 Scope: inbound protocol compatibility for the Hono gateway.
 
 This file is the protocol-track contract. It does not replace the pooling plan.
@@ -12,7 +11,6 @@ Precedence:
 
 1. `docs/api/plan-pooling-providers.md` — authoritative for provider pool, candidate ordering, circuit breaker, failover, partial billing, SSE sanitizer, and `v1.ts` failover loop.
 2. `apps/api/AGENTS.md` (this file) — authoritative for inbound OpenAI/Anthropic protocol behavior, auth headers, model aliases, error envelopes, and translator logic.
-3. `docs/ai-harness-compatibility-guide.md` — reference only (9router patterns; not a spec).
 
 If the two plans conflict, **stop and ask**. Do not silently pick one.
 

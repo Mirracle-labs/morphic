@@ -1,43 +1,55 @@
 # Morphic
 
-Unified AI gateway (OpenAI-compatible) with credit billing. pnpm + turbo monorepo:
-`apps/web` (Next.js dashboard/admin), `apps/api` (Hono gateway), `packages/db`
-(Drizzle/Postgres + billing), `packages/shared` (credit math, key/crypto utils).
+AI gateway with OpenAI- and Anthropic-compatible APIs and credit billing. pnpm + turbo monorepo.
+
+| Path | What it is |
+|---|---|
+| `apps/api` | Hono gateway |
+| `apps/web` | Next.js dashboard and admin |
+| `packages/db` | Drizzle/Postgres schema, billing, migrations, mirror tooling |
+| `packages/shared` | Credit math, key and crypto utilities |
+| `docs/` | Documentation, indexed in `docs/README.md` |
+
+Before changing the gateway protocol, routing or streaming, read `apps/api/AGENTS.md`.
+
+## apps/api layout
+
+`routes/` mounts endpoints, `handlers/` holds request handlers, `domain/` holds routing, completion and protocol logic, `middleware/` holds auth and guards. `lib/` is split into `db-sync/`, `payments/`, `infra/` (Redis, job leases, intervals, runtime env) and single helpers at its root.
 
 ## Local development
 
-Postgres + Redis run via `docker compose up -d postgres redis`. The DB layer auto-selects
-the driver from `DATABASE_URL` host: Neon (HTTP/WS) for `*.neon.tech`, plain postgres-js
-otherwise (see `packages/db/src/index.ts`). Migrate + seed with `pnpm db:migrate && pnpm db:seed`,
-then `pnpm dev` (web :3000, api :8787).
+Postgres and Redis: `docker compose up -d postgres redis`, or local installs. The DB layer picks the driver from the `DATABASE_URL` host: Neon (HTTP/WS) for `*.neon.tech`, postgres-js otherwise (`packages/db/src/index.ts`).
+
+```bash
+pnpm db:migrate && pnpm db:seed
+pnpm dev            # web :3000, api :8787
+pnpm typecheck
+pnpm lint
+```
 
 ## Tests
 
-- `pnpm --filter @morphic/api test` — security + payments suites (node:test via tsx, real DB).
-- `pnpm --filter @morphic/shared test` — credit-math self-checks.
+- `pnpm test`: web library tests, then the API suite.
+- `pnpm test:api`: API suite (node:test through tsx, real database). Settings come from `.env.test`; see `.env.test.example`.
+- `pnpm --filter @morphic/shared test`: credit math and shared helpers. `pnpm test` does not run these.
 
-<!-- antislop:start -->
-## antislop
-For UI, copy, people, mobile layout, or code comments work, read `antislop.md` (core) and then the skill for the task:
-- UI / visual: `skills/antislop-ui/SKILL.md`
-- Copy & text: `skills/antislop-copywriting/SKILL.md`
-- People: `skills/antislop-human/SKILL.md`
-- Mobile / responsive: `skills/antislop-layoutmobile/SKILL.md`
-- Code comments: `skills/antislop-code/SKILL.md`
-Before starting, ask the user when antislop applies: during the work, or after it is done.
-To update antislop later: download `antislop.md` again, or run `npx antislop-ai --update` if it was installed as skill folders.
+Check that `.env.test` points at a test database before running the API suite, because it writes and deletes data. The mirror integration tests need their own extra databases, and those need every migration too.
 
-This project installs antislop via the Claude Code plugin `antislop@anti-slop` (skills
-`antislop:antislop-ui`, `-copywriting`, `-human`, `-layoutmobile`, `-code`), so the skill
-paths above resolve through the plugin rather than local `skills/` folders. UI audits live
-in `anti-slop/` (see `anti-slop/audit-001-2026-09-26.md`).
-<!-- antislop:end -->
+## Database changes
 
-## Documentation
+Edit `packages/db/src/schema.ts`, then `pnpm db:generate`. Production uses logical replication to a local Postgres mirror, which copies rows but not schema: run each migration on the mirror first, then on the primary. See `docs/operations/HOW_TO_MIGRATE_N_SYNC_DB.md`.
+
+## Documentation and the public repository
 
 This repository is public.
 
-- Documents live in `docs/` (index: `docs/README.md`), not in the root or `apps/`.
+- Documents go in `docs/`, not in the root or `apps/`.
 - Do not commit audits, security findings or work reports.
 - Do not write real database hosts, server IPs, local file paths or credentials in any tracked file. Use placeholders.
 - Server notes go in `docs/operations/SERVER.md`, which is git-ignored.
+
+<!-- antislop:start -->
+## antislop
+
+For UI, copy, people, mobile layout or code comment work, use the matching skill from the `antislop@anti-slop` plugin: `antislop:antislop-ui`, `-copywriting`, `-human`, `-layoutmobile` or `-code`. Before starting, ask the user whether antislop applies during the work or after it is done.
+<!-- antislop:end -->
