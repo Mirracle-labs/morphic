@@ -14,6 +14,17 @@ Before changing the gateway protocol, routing or streaming, read `apps/api/AGENT
 
 Before changing a backend feature, check `docs/features/README.md`. If a file you change is listed in a feature document, update that document in the same change and run `pnpm check:docs`.
 
+## No guessing
+
+These rules bind every agent, working alone or with another.
+
+- Before using a function, field, environment variable or route, find where it is defined. If it is not there, say so; do not create it silently.
+- A claim about behaviour cites `file:line`.
+- "Done" comes with the output of the typecheck and of the relevant tests.
+- For a library API, check the installed version or its documentation, not memory.
+
+A Stop hook (`scripts/agent-typecheck.sh`) type-checks changed TypeScript and asks the agent to keep working, once, when it fails. It does not run tests, and passing it is not proof the work is correct. It has not yet been observed blocking in a live agent session.
+
 ## Working with a second agent
 
 These rules bind every agent that works here together with another one, for example Claude Code delegating to Copilot CLI. Both read this file.
@@ -29,7 +40,7 @@ These rules bind every agent that works here together with another one, for exam
 
 ## apps/api layout
 
-`routes/` mounts endpoints, `handlers/` holds request handlers, `domain/` holds routing, completion and protocol logic, `middleware/` holds auth and guards. `lib/` is split into `db-sync/`, `payments/`, `infra/` (Redis, job leases, intervals, runtime env) and single helpers at its root.
+`routes/` mounts endpoints (`anthropic`, `quickstart` and `webhooks` hold their handlers too), `handlers/` holds the other request handlers, `responses/` translates the Responses API, `openapi/` only describes the API for `/openapi.json`, `domain/` holds routing, completion and protocol logic, `middleware/` holds auth and guards. `lib/` is split into `db-sync/`, `payments/`, `infra/` (Redis, job leases, intervals, runtime env) and single helpers at its root.
 
 ## Local development
 

@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/scripts/agent-typecheck.sh\"",
+            "timeout": 300,
+            "statusMessage": "Type-checking changed TypeScript"
+          }
+        ]
+      }
+    ]
+  }
+}
