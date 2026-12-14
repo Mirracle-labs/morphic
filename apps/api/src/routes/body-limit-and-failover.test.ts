@@ -19,6 +19,7 @@ process.env.ANTHROPIC_ENABLED = 'true';
 const { app } = await import('../app');
 const { invalidateRouterCache } = await import('../domain/router');
 const { rateLimitStore } = await import('../ratelimit');
+const { drainSettlements } = await import('../domain/completion');
 
 const server = serve({ fetch: app.fetch, port: 0, hostname: '127.0.0.1' });
 
@@ -295,6 +296,8 @@ test('BUG-04: unlimited day pass settlement does not fire false-positive alertNe
       body: JSON.stringify({ model: passModel.publicModelId, messages: [{ role: 'user', content: 'hi' }] }),
     });
     assert.equal(passRes.status, 200);
+    // Billing runs after the response; wait for it, then give the alert request a moment.
+    await drainSettlements();
     await new Promise((r) => setTimeout(r, 40));
 
     const [passUsage] = await db
@@ -317,6 +320,8 @@ test('BUG-04: unlimited day pass settlement does not fire false-positive alertNe
       body: JSON.stringify({ model: lossModel.publicModelId, messages: [{ role: 'user', content: 'hi' }] }),
     });
     assert.equal(lossRes.status, 200);
+    // Billing runs after the response; wait for it, then give the alert request a moment.
+    await drainSettlements();
     await new Promise((r) => setTimeout(r, 40));
     assert.equal(
       alertPayloads.filter((p) => p.type === 'negative_margin' && p.model === lossModel.publicModelId).length,
