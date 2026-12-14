@@ -808,11 +808,7 @@ export interface UpstreamRequest {
   ttfbTimeoutMs?: number;
 }
 
-export interface IAiProviderAdapter {
-  dispatchRequest(req: UpstreamRequest): Promise<Response>;
-}
-
-export class OpenAiCompatibleAdapter implements IAiProviderAdapter {
+export class OpenAiCompatibleAdapter {
   async dispatchRequest(req: UpstreamRequest): Promise<Response> {
     const { route, body, stream } = req;
     const url = `${route.baseUrl.replace(/\/$/, '')}/chat/completions`;
@@ -922,22 +918,10 @@ function withIdleAbort(res: Response, controller: AbortController, idleMs: numbe
   return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers });
 }
 
-export class ProviderAdapterFactory {
-  private static defaultAdapter: IAiProviderAdapter = new OpenAiCompatibleAdapter();
-  private static adapters: Map<string, IAiProviderAdapter> = new Map();
-
-  public static registerAdapter(providerName: string, adapter: IAiProviderAdapter): void {
-    this.adapters.set(providerName.toLowerCase(), adapter);
-  }
-
-  public static getAdapter(providerName: string): IAiProviderAdapter {
-    return this.adapters.get(providerName.toLowerCase()) ?? this.defaultAdapter;
-  }
-}
+const upstreamAdapter = new OpenAiCompatibleAdapter();
 
 export async function callProvider(req: UpstreamRequest): Promise<Response> {
-  const adapter = ProviderAdapterFactory.getAdapter(req.route.providerName);
-  return adapter.dispatchRequest(req);
+  return upstreamAdapter.dispatchRequest(req);
 }
 
 /** Failure classes produced by the attempt loop (Appendix B). */

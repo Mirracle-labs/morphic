@@ -152,8 +152,6 @@ export const PAYPAL_TRANSMISSION_HEADERS = [
   'paypal-transmission-time',
 ] as const;
 
-export type PayPalTransmissionHeader = (typeof PAYPAL_TRANSMISSION_HEADERS)[number];
-
 /**
  * Cheap pre-check before calling PayPal's verification endpoint.
  *

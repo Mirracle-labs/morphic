@@ -368,9 +368,8 @@ test('Phase3: all candidates exhausted returns the terminal Anthropic envelope (
         max_tokens: 20,
         messages: userMsg,
       });
-      // AGENTS.md Phase 3 says "all fail -> 503", but the more specific Phase 2.3
-      // mapping (5xx -> api_error/overloaded_error) is what the route implements and
-      // what Phase 2 froze. This test documents the actual behavior; see the report.
+      // Every candidate failing keeps the upstream error mapping (500 api_error or 529);
+      // 503 is only for the case where no candidate can be tried at all.
       assert.equal(res.status, 500);
       const text = await res.text();
       const body = JSON.parse(text) as { type: string; error: { type: string; message: string } };

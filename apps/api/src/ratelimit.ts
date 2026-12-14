@@ -169,13 +169,3 @@ export async function checkSessionRateLimitDetailed(
     retryAfter: Math.max(1, Math.ceil(((bucket + 1) * windowMs - now) / 1000)),
   };
 }
-
-export async function checkSessionRateLimit(
-  scope: string,
-  userId: string,
-  limit: number,
-  windowSeconds = 60,
-): Promise<boolean> {
-  const res = await checkSessionRateLimitDetailed(scope, userId, limit, windowSeconds);
-  return res.ok;
-}

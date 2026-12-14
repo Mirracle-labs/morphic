@@ -49,11 +49,6 @@ export const chatCompletionRequestSchema = z
   })
   .passthrough();
 
-export type ChatCompletionRequest = z.infer<typeof chatCompletionRequestSchema>;
-
-export const reservationStatus = ['reserved', 'settled', 'released'] as const;
-export type ReservationStatus = (typeof reservationStatus)[number];
-
 export const ledgerEntryType = [
   'purchase',
   'redeem',

@@ -8,7 +8,7 @@ import { checkProviderHealth } from './lib/alert';
 import { reconcileProviderCircuitStates } from './domain/circuit-breaker';
 import { dbSyncIntervalMs, intervalFromEnv } from './lib/infra/interval-env';
 import { setStaggeredInterval } from './lib/infra/staggered-interval';
-import { reconcilePaypalPayments, sweepStaleDuitkuPayments } from './lib/payments/paypal-reconcile';
+import { reconcileOpenPayments, sweepStaleDuitkuPayments } from './lib/payments/paypal-reconcile';
 import { assertDuitkuConfig } from './lib/payments/duitku';
 import { assertPaypalConfig } from './lib/payments/paypal';
 import { warnIfProxyTrustUnset } from './lib/ip';
@@ -110,7 +110,7 @@ setStaggeredInterval(() => {
   );
 }, DUITKU_SWEEP_INTERVAL_MS, JOB_OFFSET_MS.duitku);
 
-// PayPal reconciliation: scan pending payments >30min, poll getOrder(), grant if COMPLETED
+// Payment reconciliation: ask the gateway about open PayPal and Duitku payments older than 15 minutes
 const PAYPAL_RECONCILE_MS = intervalFromEnv('PAYPAL_RECONCILE_INTERVAL_MS', 15 * 60_000);
 // Pre-existing per-process guard kept on top of the lease's own in-flight Set.
 let reconcileRunning = false;
@@ -118,7 +118,7 @@ setStaggeredInterval(() => {
   if (reconcileRunning) return;
   reconcileRunning = true;
   void runLeased('paypal-reconcile', PAYPAL_RECONCILE_MS, () =>
-    reconcilePaypalPayments()
+    reconcileOpenPayments()
       .then((n: number) => {
         if (n > 0) console.log(`[paypal] reconciled ${n} payments`);
       })

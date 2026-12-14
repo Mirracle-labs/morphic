@@ -25,11 +25,6 @@ export function contentChunk(text: string): Record<string, unknown> {
   return { choices: [{ delta: { content: text } }] };
 }
 
-/** A reasoning-only OpenAI chunk (DeepSeek/ZenMux style). */
-export function reasoningChunk(text: string, field: 'reasoning_content' | 'reasoning' = 'reasoning_content'): Record<string, unknown> {
-  return { choices: [{ delta: { [field]: text } }] };
-}
-
 /** A final usage-only chunk. */
 export function usageChunk(promptTokens: number, completionTokens: number): Record<string, unknown> {
   return { choices: [], usage: { prompt_tokens: promptTokens, completion_tokens: completionTokens } };

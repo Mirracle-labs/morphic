@@ -13,8 +13,6 @@ import { checkTransactionStatus } from './duitku';
 import { rateLimitStore } from '../../ratelimit';
 import { sendOpsAlert } from '../alert';
 
-export { saveCaptureId };
-
 // Configuration thresholds for stale reconciliation
 const STALE_THRESHOLD_MS = 15 * 60_000; // 15 minutes cutoff for stale rows
 const RECLAIM_AFTER_MS = 10 * 60_000; // a claimed row is only re-claimed after this long
@@ -286,6 +284,3 @@ export async function reconcileOpenPayments(): Promise<number> {
 
   return reconciled;
 }
-
-/** Kept so existing imports (index.ts) keep working. */
-export const reconcilePaypalPayments = reconcileOpenPayments;
