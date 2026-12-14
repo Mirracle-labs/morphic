@@ -1,5 +1,5 @@
 /**
- * Phase 2 acceptance tests (AUDIT_BACKEND §11 — T3 + T8): PayPal post-payment events.
+ * Phase 2 acceptance tests: PayPal post-payment events.
  *
  * Drives the real /webhooks/paypal route against the real DB. Only PayPal's
  * signature-verification and capture-lookup endpoints are mocked — the DB driver and

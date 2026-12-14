@@ -1,5 +1,5 @@
 /**
- * Regression tests for the FIX_BE plan items (audit-folder/fix-plan/FIX_BE.md).
+ * Regression tests for earlier backend fixes.
  * Real DB via app.request; upstream providers are stubbed by swapping globalThis.fetch.
  */
 import { test } from 'node:test';

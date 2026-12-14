@@ -72,7 +72,9 @@ apps/web/AGENTS.md
 
 # Internal audit notes — never commit
 audit-out/
-apps/api/audit-folder/
+audit-folder/
+AUDIT*.md
+*_REPORT.md
 docs/artifact/
 docs/morphic-e2e-retest.md
 docs/2026-11-22-e2e-web-fixes.md
@@ -92,3 +94,6 @@ context-duitku-payment.md
 .claude/settings.local.json
 .claude/worktrees/
 graphify-out/
+
+# Private server notes (the repo is public)
+docs/operations/SERVER.md

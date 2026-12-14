@@ -31,7 +31,7 @@ Accompanying files (hand these to the agent together with this plan): `sse-sanit
 - `catalog.ts` and anything under `/v1/catalog`
 - `apps/api/src/routes/**` other than `v1.ts`
 - Existing drizzle migration files; `package.json` / lockfiles; CI config
-- `DEPLOYMENT_VPS.md`, `docker-compose.yml`, Nginx files: only in Phase 2C
+- `docs/operations/DEPLOYMENT_VPS.md`, `docker-compose.yml`, Nginx files: only in Phase 2C
 
 ### 0.3 Glossary (do not confuse these)
 - `publicModelId`: the string the user sends as `model` (e.g. `deepseek-v4.1-flash`). Also called `body.model` in `v1.ts`.
@@ -395,7 +395,7 @@ Tests (against a real dev DB or the repo's DB test harness): two simulated nodes
 
 ### 8.2C Infra docs and config (the only phase that may touch these files)
 
-**Files MAY modify:** `DEPLOYMENT_VPS.md`, `docker-compose.yml` (redis service only; the `postgres` service is local-dev only and must not change), a NEW example Nginx config file.
+**Files MAY modify:** `docs/operations/DEPLOYMENT_VPS.md`, `docker-compose.yml` (redis service only; the `postgres` service is local-dev only and must not change), a NEW example Nginx config file.
 - Redis: `--maxmemory 32mb --maxmemory-policy allkeys-lru --save ""`, `requirepass`, bind to the private-link interface only; monitor `evicted_keys` (must stay 0; eviction silently drops counters/circuit state). Set `REDIS_COMMAND_TIMEOUT_MS` to ~250 for tunnelled Redis.
 - Private link between nodes: Tailscale (preferred) or WireGuard. Redis is never public. Neon needs no tunnel; `DATABASE_URL` identical on both nodes; `.env` secrets identical on both.
 - Nginx: `upstream` with `least_conn`; Server 2 initially `backup`; `proxy_next_upstream error timeout;` (**never** `non_idempotent`: retrying POST completions could double-bill); `proxy_buffering off;`; `proxy_read_timeout` ≥ `UPSTREAM_TOTAL_TIMEOUT_MS` + 30 s; keep existing header rules (`X-Forwarded-For $remote_addr`, `CF-Connecting-IP ""`).

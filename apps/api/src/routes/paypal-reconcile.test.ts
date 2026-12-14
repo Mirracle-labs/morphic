@@ -1,5 +1,5 @@
 /**
- * Phase 3 acceptance tests (AUDIT_BACKEND §11 — T4 + T5).
+ * Phase 3 acceptance tests.
  *
  * T4 drives `reconcileOpenPayments()` straight against the real DB; T5 drives the real
  * /webhooks/paypal route through the real Hono app. Only PayPal's and Duitku's HTTP

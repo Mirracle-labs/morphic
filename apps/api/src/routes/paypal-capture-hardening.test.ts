@@ -1,5 +1,5 @@
 /**
- * Phase 4 acceptance tests (AUDIT_BACKEND §11 — T6 + T7): capture-route hardening and
+ * Phase 4 acceptance tests: capture-route hardening and
  * strict order creation.
  *
  * Drives the real routes against the real DB. Only PayPal's OAuth, capture and order-lookup

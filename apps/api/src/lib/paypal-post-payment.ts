@@ -4,7 +4,7 @@
 // routes/webhooks.ts cannot carry them: the payload identifies a capture (or refund)
 // rather than the order, so the handler resolves the payment itself.
 //
-// Invariants (AUDIT_BACKEND §3 T3):
+// Invariants:
 //  - one transaction per event: payment_events insert (dedupe) + status mutation + freeze
 //  - the dedupe insert runs before any mutation, so a replay never re-alerts
 //  - ops alerts fire only after the transaction commits
@@ -68,7 +68,7 @@ const PII_KEYS = new Set([
   'surname',
 ]);
 
-/** Strip payer PII before the payload is persisted (AUDIT_BACKEND §3 T3, L1). */
+/** Strip payer PII before the payload is persisted. */
 export function redactPaypalPayload(value: unknown): any {
   if (Array.isArray(value)) return value.map(redactPaypalPayload);
   if (value && typeof value === 'object') {

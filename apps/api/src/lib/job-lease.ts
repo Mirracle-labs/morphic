@@ -23,7 +23,7 @@ import { db } from '@morphic/db';
  *   after a transient DB error would be worse than missing one interval.
  * - A node that dies mid-job leaves the lease claimed; the next interval's
  *   winner runs the job. Every wrapped job must therefore be idempotent
- *   (see the P13 audit in docs/COMPAT_NOTES.md).
+ *   (see the P13 audit in docs/api/COMPAT_NOTES.md).
  * - `JOB_LEASE_ENABLED=false` is the single-node escape hatch: no DB lease is
  *   claimed and the job runs unconditionally. The in-process overlap guard
  *   still applies.

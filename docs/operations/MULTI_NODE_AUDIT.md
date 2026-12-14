@@ -6,7 +6,7 @@ owner.
 
 Scope: running two API processes (two VPS hosts behind one Nginx) against the
 same Neon database and one Redis. The companion infra/config changes live in
-`DEPLOYMENT_VPS.md`, `deploy/nginx/morphic-multi-node.conf.example`, and
+`docs/operations/DEPLOYMENT_VPS.md`, `deploy/nginx/morphic-multi-node.conf.example`, and
 `docker-compose.yml`.
 
 ---
@@ -56,7 +56,7 @@ No other module-level mutable state was found that changes request correctness
 
 - No `ecosystem.config.js`, `pm2` dependency, `node:cluster`, or `cluster.fork`
   exists in the repository.
-- `PRD-n-SPEC.md` §"Process model" and `DEPLOYMENT_VPS.md` mention PM2 only as a
+- `PRD-n-SPEC.md` §"Process model" and `docs/operations/DEPLOYMENT_VPS.md` mention PM2 only as a
   process manager for a **single** Node process. `docker-compose.yml` runs one
   `api` container.
 - Phase 2's "two nodes" therefore means **two separate hosts/processes**, not
@@ -81,7 +81,7 @@ deploy, `systemctl restart`, PM2 reload, or container stop:
    (same residual risk as a client abort before headers, plan §11).
 3. A job interrupted after claiming its lease is abandoned; the next interval's
    winner re-runs it. This is safe **because** all five jobs are idempotent (see
-   the P13 audit in `docs/COMPAT_NOTES.md` §7.5).
+   the P13 audit in `docs/api/COMPAT_NOTES.md` §7.5).
 4. Redis/Neon sockets are closed by process exit; Neon transactions roll back.
 
 **Not fixed (outside Phase 2 allowlist).** Recommended follow-up:

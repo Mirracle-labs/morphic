@@ -32,3 +32,12 @@ This project installs antislop via the Claude Code plugin `antislop@anti-slop` (
 paths above resolve through the plugin rather than local `skills/` folders. UI audits live
 in `anti-slop/` (see `anti-slop/audit-001-2026-09-26.md`).
 <!-- antislop:end -->
+
+## Documentation
+
+This repository is public.
+
+- Documents live in `docs/` (index: `docs/README.md`), not in the root or `apps/`.
+- Do not commit audits, security findings or work reports.
+- Do not write real database hosts, server IPs, local file paths or credentials in any tracked file. Use placeholders.
+- Server notes go in `docs/operations/SERVER.md`, which is git-ignored.
