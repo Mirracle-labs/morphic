@@ -5,7 +5,7 @@ Status: **ditunda, belum diimplementasikan** (dicatat 2026-11-25).
 ## Yang sudah ada
 
 - Kolom `users.suspended`. Akun suspended ditolak 403 `account_suspended` di `apps/api/src/middleware/auth.ts` (API key) dan `session-auth.ts` (checkout, redeem, key).
-- `suspendUser()` di `apps/api/src/lib/payment-state.ts` dan email `notifyAccountSuspended` di `notify.ts`.
+- `suspendUser()` di `apps/api/src/lib/payments/payment-state.ts` dan email `notifyAccountSuspended` di `notify.ts`.
 - Tombol suspend/unsuspend di halaman admin users, dengan catatan audit.
 - Dispute dan reversal PayPal otomatis membekukan akun. Refund biasa hanya mengirim alert.
 - Gift card dinonaktifkan otomatis saat payment menjadi `refunded`, `disputed`, atau `needs_review`.

@@ -2,7 +2,7 @@ import type { Context } from 'hono';
 import { db, schema as s } from '@morphic/db';
 import { eq, and, or, sql, lt, isNull } from 'drizzle-orm';
 import { grantCredits, grantEntitlement, grantPackage } from '@morphic/db/billing';
-import { scheduleTargetedSync } from '../lib/db-sync-queue';
+import { scheduleTargetedSync } from '../lib/db-sync/db-sync-queue';
 
 /**
  * Domain error for redeem code constraint violations.

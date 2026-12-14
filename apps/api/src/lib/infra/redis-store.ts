@@ -1,5 +1,5 @@
 import type { Redis } from 'ioredis';
-import type { IRateLimitStore } from '../ratelimit';
+import type { IRateLimitStore } from '../../ratelimit';
 
 /** D13 fallback chain: UPSTREAM_TOTAL_TIMEOUT_MS → UPSTREAM_TIMEOUT_MS → 55 000. */
 const DEFAULT_UPSTREAM_TIMEOUT_MS = 55_000;

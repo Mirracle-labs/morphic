@@ -2,7 +2,7 @@ import { z } from '@hono/zod-openapi';
 import {
   DUITKU_BACKUP_PAYMENT_METHOD,
   DUITKU_PRIMARY_PAYMENT_METHOD,
-} from '../../lib/duitku';
+} from '../../lib/payments/duitku';
 
 const configuredDuitkuPaymentMethods = [
   DUITKU_PRIMARY_PAYMENT_METHOD,

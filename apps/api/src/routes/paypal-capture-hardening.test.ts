@@ -12,7 +12,7 @@ import { app } from '../app';
 import { db, schema as s } from '@morphic/db';
 import { getBalance } from '@morphic/db/billing';
 import { eq } from 'drizzle-orm';
-import { centsToPaypalAmount, paypalAmountToCents, PAYPAL_AMOUNT_RE } from '../lib/paypal';
+import { centsToPaypalAmount, paypalAmountToCents, PAYPAL_AMOUNT_RE } from '../lib/payments/paypal';
 
 const ENV_KEYS = ['PAYPAL_CLIENT_ID', 'PAYPAL_CLIENT_SECRET', 'ALERT_WEBHOOK_URL'] as const;
 

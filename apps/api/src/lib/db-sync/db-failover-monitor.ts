@@ -13,9 +13,9 @@ import {
   type DbConnectionIssue,
   type DbFailoverEvent,
 } from '@morphic/db';
-import { sendOpsAlert } from './alert';
-import { runLeased } from './job-lease';
-import { DEFAULT_DB_SYNC_INTERVAL_MS, dbSyncIntervalMs } from './interval-env';
+import { sendOpsAlert } from '../alert';
+import { runLeased } from '../infra/job-lease';
+import { DEFAULT_DB_SYNC_INTERVAL_MS, dbSyncIntervalMs } from '../infra/interval-env';
 import { runExclusiveSync } from './db-sync-queue';
 import {
   consoleSyncLogger,

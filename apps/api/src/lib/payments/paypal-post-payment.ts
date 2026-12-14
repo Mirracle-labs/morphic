@@ -13,9 +13,9 @@
 import { db, schema as s } from '@morphic/db';
 import { and, eq, isNull, type SQL } from 'drizzle-orm';
 import { getCapture } from './paypal';
-import { sendOpsAlert } from './alert';
-import { scheduleTargetedSync } from './db-sync-queue';
-import { notifyAccountSuspended } from './notify';
+import { sendOpsAlert } from '../alert';
+import { scheduleTargetedSync } from '../db-sync/db-sync-queue';
+import { notifyAccountSuspended } from '../notify';
 import {
   accrueRefund,
   markPaidPayment,

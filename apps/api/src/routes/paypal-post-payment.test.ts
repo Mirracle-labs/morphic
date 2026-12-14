@@ -17,7 +17,7 @@ import {
   isPostPaymentEvent,
   parseMinorUnits,
   redactPaypalPayload,
-} from '../lib/paypal-post-payment';
+} from '../lib/payments/paypal-post-payment';
 
 const ENV_KEYS = [
   'PAYPAL_WEBHOOK_ID',

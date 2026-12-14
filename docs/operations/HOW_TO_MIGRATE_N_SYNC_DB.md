@@ -83,7 +83,7 @@ Simpan passphrase dan satu salinan backup di luar HP. Hapus database uji setelah
 
 ### 1.1 Cara Kerja
 
-Selama sistem berjalan normal dengan Neon sebagai database utama (`activeTarget=primary`), aplikasi menjaga PostgreSQL lokal tetap sinkron lewat 4 mekanisme (`packages/db/src/index.ts`, `packages/db/src/sync.ts`, `apps/api/src/lib/db-failover-monitor.ts`, `apps/api/src/lib/db-sync-queue.ts`):
+Selama sistem berjalan normal dengan Neon sebagai database utama (`activeTarget=primary`), aplikasi menjaga PostgreSQL lokal tetap sinkron lewat 4 mekanisme (`packages/db/src/index.ts`, `packages/db/src/sync.ts`, `apps/api/src/lib/db-sync/db-failover-monitor.ts`, `apps/api/src/lib/db-sync/db-sync-queue.ts`):
 
 1. **Startup Self-Check & Sync on Boot (`DB_SYNC_ON_BOOT`)**
    - 3 detik setelah API menyala, `scheduleStartupSelfCheck()` memeriksa konektivitas, izin role, jumlah/hash migrasi Drizzle, dan parity antara Neon vs lokal.

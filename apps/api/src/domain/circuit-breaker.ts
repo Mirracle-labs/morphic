@@ -1,8 +1,8 @@
 import { db, isNeonFailoverError, schema as s } from '@morphic/db';
 import { eq, or } from 'drizzle-orm';
 import type { Redis } from 'ioredis';
-import { redis } from '../lib/redis';
-import { resolveUpstreamTotalTimeoutMs } from '../lib/redis-store';
+import { redis } from '../lib/infra/redis';
+import { resolveUpstreamTotalTimeoutMs } from '../lib/infra/redis-store';
 
 const FAILURE_THRESHOLD = Number(process.env.CB_FAILURE_THRESHOLD ?? 5);
 const FAILURE_WINDOW_MS = Number(process.env.CB_FAILURE_WINDOW_MS ?? 60_000);

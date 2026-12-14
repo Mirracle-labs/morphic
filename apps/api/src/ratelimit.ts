@@ -1,5 +1,5 @@
-import { RedisRateLimitStore, concurrencySlotTtlSeconds } from './lib/redis-store';
-import { redis } from './lib/redis';
+import { RedisRateLimitStore, concurrencySlotTtlSeconds } from './lib/infra/redis-store';
+import { redis } from './lib/infra/redis';
 
 export interface IRateLimitStore {
   /** Increments counter for a key, setting TTL if new. Returns updated count. */
@@ -124,7 +124,7 @@ export async function trackConcurrency(
   // InMemoryRateLimitStore: the JS event loop is single-threaded so the two-step
   // is effectively atomic in-process; no change needed there.
   if ('acquireConcurrency' in rateLimitStore) {
-    const { RedisRateLimitStore } = await import('./lib/redis-store');
+    const { RedisRateLimitStore } = await import('./lib/infra/redis-store');
     if (rateLimitStore instanceof RedisRateLimitStore) {
       const acquired = await rateLimitStore.acquireConcurrency(
         setKey, token, now, max, ttlSeconds,

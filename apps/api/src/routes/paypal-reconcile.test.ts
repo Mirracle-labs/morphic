@@ -17,7 +17,7 @@ import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { db, schema as s } from '@morphic/db';
 import { eq } from 'drizzle-orm';
-import { reconcileOpenPayments } from '../lib/paypal-reconcile';
+import { reconcileOpenPayments } from '../lib/payments/paypal-reconcile';
 
 process.env.WEBHOOK_IP_RPM = '5';
 

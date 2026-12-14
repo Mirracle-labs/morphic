@@ -108,7 +108,7 @@ Non-goals: admin UI for pools, cost-based routing, mid-stream failover, changing
 - `connection: close` at `router.ts:~211`, from commit `6c31099e`, no comment. `include_usage` forcing at `router.ts:~208`.
 - Only `v1.ts` imports router functions.
 - `billing.ts:~203`: `settle({status:'error'})` ⇒ `actualCredits = 0`, full refund. `usage_records.status` is a `text` column without constraint (no DDL needed for a new value) **[PREFLIGHT P5 to confirm]**.
-- `lib/redis.ts`: `enableOfflineQueue` default (true), no `commandTimeout`.
+- `lib/infra/redis.ts`: `enableOfflineQueue` default (true), no `commandTimeout`.
 - `ratelimit.ts` + `redis-store.ts`: `RedisRateLimitStore` with an atomic Lua `ACQUIRE_SCRIPT` (sorted set, TTL 300 s). Multi-node safe as long as `REDIS_URL` is set.
 - `index.ts:~34-79`: 5 background intervals: `sweepExpiredReservations`, `purgeInterval`, `checkProviderHealth`, `sweepStaleDuitkuPayments`, `reconcilePaypalPayments`.
 - Dashboards read `providers.circuitBreakerState` (`admin/page.tsx:~264`, `models-view.tsx:~210`).
@@ -125,7 +125,7 @@ Non-goals: admin UI for pools, cost-based routing, mid-stream failover, changing
 | P4 | Does `chatCompletionRequestSchema` preserve `stream_options` (and unknown keys)? | Phase 0 usage stripping. If stripped: **stop and ask** |
 | P5 | `usage_records.status` type (text vs pgEnum) and **every consumer** of status values (dashboards, analytics, reconcilers, sweeper). Also the `status` union type in `logRequest` | Phase 0.5 |
 | P6 | Where `logRequest` persists (table/columns or console only) | Phase 1F |
-| P7 | Redis client library/version in `lib/redis.ts`; any other user of that client (queues, pub/sub); location of the `ACQUIRE_SCRIPT` TTL constant | Phase 1A |
+| P7 | Redis client library/version in `lib/infra/redis.ts`; any other user of that client (queues, pub/sub); location of the `ACQUIRE_SCRIPT` TTL constant | Phase 1A |
 | P8 | What `checkProviderHealth` does with the circuit breaker and what its interval is | Phase 1C |
 | P9 | Grep every caller of `isCircuitOpen`, `recordFailure`, `recordSuccess`, `getCircuitState` repo-wide | Phase 1C signature change |
 | P10 | Column type of `providers.circuit_breaker_state` and whether dashboards validate its shape strictly | Phase 1C additive fields |
@@ -227,7 +227,7 @@ Sub-phases are separate PRs in this order. 1B and 1C may be developed in paralle
 
 ### 7.1A Redis hardening
 
-**Files MAY modify:** `apps/api/src/lib/redis.ts`, `apps/api/src/lib/redis-store.ts` (the rate-limit/concurrency store), the file that defines the Lua slot TTL if different (per P7), NEW tests.
+**Files MAY modify:** `apps/api/src/lib/infra/redis.ts`, `apps/api/src/lib/infra/redis-store.ts` (the rate-limit/concurrency store), the file that defines the Lua slot TTL if different (per P7), NEW tests.
 **Do NOT touch:** `middleware/auth.ts` (guards call the store; they must keep working unchanged).
 
 Requirements:
@@ -375,7 +375,7 @@ Remove `resolveRuntimeFallback`, `resolveFallback`, the legacy `resolveModelWith
 
 **Why not advisory locks:** `pg_try_advisory_xact_lock` only holds for the transaction. A second node ticking milliseconds after the first finishes would run the job again, so every node still runs each job once per interval, and the transaction would sit idle while the job calls external APIs.
 
-**Files MAY modify/create:** `apps/api/src/index.ts` (only the interval registration), NEW `apps/api/src/lib/job-lease.ts`, `packages/db/src/schema.ts` + NEW migration (table `job_leases`), NEW tests. **Do not edit the bodies of the 5 job functions** (if P13 finds a non-idempotent job, report it and block Phase 2 rollout for that job instead of rewriting it).
+**Files MAY modify/create:** `apps/api/src/index.ts` (only the interval registration), NEW `apps/api/src/lib/infra/job-lease.ts`, `packages/db/src/schema.ts` + NEW migration (table `job_leases`), NEW tests. **Do not edit the bodies of the 5 job functions** (if P13 finds a non-idempotent job, report it and block Phase 2 rollout for that job instead of rewriting it).
 
 - Table `job_leases(job text primary key, last_run_at timestamptz not null)`; no seed needed.
 - `runLeased(jobName, intervalMs, fn)` executes, using the **database clock**, one statement:
@@ -389,7 +389,7 @@ Tests (against a real dev DB or the repo's DB test harness): two simulated nodes
 
 ### 8.2B Multi-node audit and guards
 
-**Files MAY modify:** `apps/api/src/lib/redis.ts` (the boot check only), NEW audit notes in the PR.
+**Files MAY modify:** `apps/api/src/lib/infra/redis.ts` (the boot check only), NEW audit notes in the PR.
 - Add `REQUIRE_REDIS` (default false): when true and `REDIS_URL` is unset, log fatal and exit at startup (prevents silently falling back to per-process Maps on a multi-node setup).
 - Audit and **report** (do not fix outside scope): any other in-process state that must be shared (caches, Maps, singletons), pm2/cluster usage, graceful shutdown (P12).
 

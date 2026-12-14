@@ -415,7 +415,7 @@ No job blocked rollout. See "Observed, not fixed" for the duplicate-gateway-call
 ### Job-lease design
 
 - Table `job_leases(job text primary key, last_run_at timestamptz not null)`, migration `0020_job_leases`; no seed.
-- `runLeased(jobName, intervalMs, fn)` in `apps/api/src/lib/job-lease.ts`:
+- `runLeased(jobName, intervalMs, fn)` in `apps/api/src/lib/infra/job-lease.ts`:
   - checks a per-process `Set` **before** claiming, so a locally overlapping tick cannot consume the lease;
   - claims with one statement and the **database clock**:
     ```sql
@@ -435,7 +435,7 @@ No job blocked rollout. See "Observed, not fixed" for the duplicate-gateway-call
 
 ### REQUIRE_REDIS (2B)
 
-- `redisRequirementError(env)` is a pure exported checker; `lib/redis.ts` calls it at module load and exits fatally when `REQUIRE_REDIS=true` and `REDIS_URL` is unset.
+- `redisRequirementError(env)` is a pure exported checker; `lib/infra/redis.ts` calls it at module load and exits fatally when `REQUIRE_REDIS=true` and `REDIS_URL` is unset.
 - Only the literal `true` enables it (same convention as `POOL_ENABLED`). Default false.
 - It does **not** make Redis HA: post-boot outages still fail open (D12).
 
@@ -486,7 +486,7 @@ Full detail: `docs/operations/MULTI_NODE_AUDIT.md`.
 | `pnpm test:web` | ✅ 25/25 |
 | Migration `0020_job_leases` on `.env.test` | ✅ applied; columns/PK verified by `job-lease.test.ts` |
 
-Phase 2 adds **14 tests**: 10 in `lib/job-lease.test.ts` (migration shape, two nodes 50 ms apart over 4 intervals, skip + succession, disabled mode, overlap guard, DB-clock vs local-clock skew, lease-error skip, window math, default, job-error reporting) and 4 in `lib/redis.test.ts`.
+Phase 2 adds **14 tests**: 10 in `lib/infra/job-lease.test.ts` (migration shape, two nodes 50 ms apart over 4 intervals, skip + succession, disabled mode, overlap guard, DB-clock vs local-clock skew, lease-error skip, window math, default, job-error reporting) and 4 in `lib/infra/redis.test.ts`.
 
 ### Observed, not fixed
 
