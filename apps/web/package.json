@@ -10,7 +10,8 @@
     "lint": "eslint src",
     "typecheck": "tsc --noEmit",
     "test": "node --test src/lib/*.test.ts",
-    "catalog:sync": "node scripts/sync-model-catalog.mjs"
+    "catalog:sync": "node scripts/sync-model-catalog.mjs",
+    "contours:build": "node scripts/build-hero-contours.mjs"
   },
   "dependencies": {
     "@morphic/db": "workspace:*",

@@ -366,8 +366,9 @@ type Step = { num: string; title: string; desc: string; note?: string; preview: 
 
 /**
  * One frame of the film strip. Its distance from the centre of the viewport (in frames)
- * sets how present it is: the centred frame is full size, neighbours shrink and fade,
- * and the giant numeral drifts against the scroll for depth.
+ * sets how present it is: the centred frame is full size, neighbours shrink, and the giant
+ * numeral drifts against the scroll for depth. No fade: a dimmed neighbour still shows text,
+ * and that text has to stay readable.
  */
 function Frame({
   index,
@@ -385,10 +386,9 @@ function Frame({
   const offset = useTransform(progress, (p) => p * (frames - 1) - index);
   const near = useTransform(offset, (o) => Math.min(1, Math.abs(o)));
   const scale = useTransform(near, [0, 1], [1, 0.9]);
-  const opacity = useTransform(near, [0, 1], [1, 0.35]);
   const numeralX = useTransform(offset, [-1, 1], [-160, 160]);
   return (
-    <motion.div style={{ scale, opacity }} className="relative h-full will-change-transform w-[88vw] shrink-0 md:w-[76vw] lg:w-[68vw] max-w-[1040px]">
+    <motion.div style={{ scale }} className="relative h-full will-change-transform w-[88vw] shrink-0 md:w-[76vw] lg:w-[68vw] max-w-[1040px]">
       {numeral && (
         <motion.span
           aria-hidden="true"
@@ -578,7 +578,7 @@ export default function HowItWorksSteps() {
                           ? 'text-neutral-950 font-bold'
                           : done
                           ? 'text-neutral-700 hover:text-neutral-950'
-                          : 'text-neutral-400 group-hover:text-neutral-700'
+                          : 'text-neutral-500 group-hover:text-neutral-700'
                       }`}
                     >
                       <span className="font-mono">{s.num}</span>

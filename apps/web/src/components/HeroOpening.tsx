@@ -13,34 +13,21 @@ interface HeroOpeningProps {
   isLoggedIn?: boolean;
 }
 
-const EASE = [0.16, 1, 0.3, 1] as const;
+// The copy below the headline is the page's LCP element, so it is never hidden for an entrance.
+// The headline settles in with CSS (.hero-word in globals.css), from first paint and without JS.
+const WORD_STAGGER_MS = 30;
 
-const containerVariants = {
-  hidden: {},
-  visible: { transition: { staggerChildren: 0.05, delayChildren: 0.15 } },
-};
-
-// Each word rises out of its own clipped line box.
-const wordVariants = {
-  hidden: { y: '110%' },
-  visible: { y: '0%', transition: { duration: 0.9, ease: EASE } },
-};
-
-const fadeVariants = {
-  hidden: { opacity: 0, y: 18 },
-  visible: { opacity: 1, y: 0, transition: { duration: 0.9, ease: EASE } },
-};
-
-function Words({ text, className }: { text: string; className: string }) {
+/** Each word settles into its own clipped line box; `from` is its place in the stagger. */
+function Words({ text, className, from = 0 }: { text: string; className: string; from?: number }) {
   return (
     <span className={`block ${className}`}>
       {text.split(' ').map((word, i) => (
         <span key={`${word}-${i}`}>
           {i > 0 && ' '}
           <span className="inline-block overflow-hidden pb-[0.1em] -mb-[0.1em] align-bottom">
-            <motion.span variants={wordVariants} className="inline-block will-change-transform">
+            <span className="hero-word inline-block" style={{ animationDelay: `${(from + i) * WORD_STAGGER_MS}ms` }}>
               {word}
-            </motion.span>
+            </span>
           </span>
         </span>
       ))}
@@ -93,33 +80,29 @@ export default function HeroOpening({ isLoggedIn = false }: HeroOpeningProps) {
           style={{ background: 'radial-gradient(ellipse 70% 55% at 50% -8%, rgba(255,255,255,0.13), transparent 70%)' }}
         />
 
-        <motion.div
-          initial="hidden"
-          animate="visible"
-          variants={containerVariants}
-          className="mx-auto flex w-full max-w-6xl flex-col items-center px-4 sm:px-6 pt-28 sm:pt-32 pb-20 sm:pb-24 text-center"
-        >
+        <div className="mx-auto flex w-full max-w-6xl flex-col items-center px-4 sm:px-6 pt-28 sm:pt-32 pb-20 sm:pb-24 text-center">
           <motion.div style={{ y: copyY, opacity: copyOpacity }} className="flex flex-col items-center">
             <h1
               suppressHydrationWarning
               className="font-heading text-[2.6rem] sm:text-6xl md:text-7xl lg:text-[4.75rem] font-extrabold tracking-tight leading-[1.02] mb-5 sm:mb-6 text-balance max-w-5xl"
             >
               <Words key={`h1-${headline1}`} text={headline1} className="text-white" />
-              <Words key={`h2-${headline2}`} text={headline2} className="text-neutral-500 font-bold mt-1 sm:mt-2" />
+              <Words
+                key={`h2-${headline2}`}
+                text={headline2}
+                from={headline1.split(' ').length}
+                className="text-neutral-500 font-bold mt-1 sm:mt-2"
+              />
             </h1>
 
-            <motion.p
+            <p
               suppressHydrationWarning
-              variants={fadeVariants}
               className="text-neutral-400 font-body text-base sm:text-lg leading-relaxed mb-8 max-w-2xl text-balance"
             >
               {subheadline}
-            </motion.p>
+            </p>
 
-            <motion.div
-              variants={fadeVariants}
-              className="flex flex-col sm:flex-row items-center justify-center gap-3 w-full sm:w-auto"
-            >
+            <div className="flex flex-col sm:flex-row items-center justify-center gap-3 w-full sm:w-auto">
               <Link
                 href={isLoggedIn ? '/dashboard/keys' : '/login'}
                 className="group w-full sm:w-auto min-w-[210px] justify-center rounded-full bg-white px-7 py-3.5 text-base font-bold text-neutral-950 flex items-center gap-2 transition-[background-color,transform] duration-300 hover:bg-neutral-200 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-[#0a0a0a]"
@@ -140,9 +123,9 @@ export default function HeroOpening({ isLoggedIn = false }: HeroOpeningProps) {
               >
                 <AnimatedText text={t?.hero?.secondaryCta || (locale === 'id' ? 'Jelajahi Model' : 'Explore Models')} />
               </Link>
-            </motion.div>
+            </div>
           </motion.div>
-        </motion.div>
+        </div>
       </motion.div>
     </section>
   );

@@ -1,9 +1,13 @@
 import type { Metadata, Viewport } from 'next';
+import { DM_Sans } from 'next/font/google';
 import { cookies, headers } from 'next/headers';
 import NavigationProgress from '@/components/NavigationProgress';
 import { LanguageProvider, Locale } from '@/lib/i18n';
 import { CurrencyProvider, type Currency } from '@/lib/currency';
 import './globals.css';
+
+// Self-hosted at build time; globals.css reads the variable.
+const dmSans = DM_Sans({ subsets: ['latin'], axes: ['opsz'], variable: '--font-dm-sans' });
 
 // No model names here: this runs for every route, and the models we serve change with the database.
 // /models builds its own description from the live list.
@@ -70,16 +74,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   const detectedCountry = headerStore.get('x-morphic-country') || null;
 
   return (
-    <html lang={initialLocale} className="scroll-smooth" suppressHydrationWarning>
-      <head>
-        <link rel="preconnect" href="https://fonts.googleapis.com" />
-        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
-        {/* eslint-disable-next-line @next/next/no-page-custom-font */}
-        <link
-          href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,100..1000;1,9..40,100..1000&family=Manrope:wght@200..800&display=swap"
-          rel="stylesheet"
-        />
-      </head>
+    <html lang={initialLocale} className={`${dmSans.variable} scroll-smooth`} suppressHydrationWarning>
       <body className="bg-[#fafafa] text-neutral-900 antialiased selection:bg-neutral-900 selection:text-white font-body min-h-screen">
         <NavigationProgress />
         <LanguageProvider initialLocale={initialLocale}>

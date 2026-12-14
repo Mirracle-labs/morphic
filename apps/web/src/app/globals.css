@@ -2,9 +2,9 @@
 @import 'tw-animate-css';
 
 @theme {
-  --font-sans: 'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-heading: 'DM Sans', sans-serif;
-  --font-body: 'DM Sans', sans-serif;
+  --font-sans: var(--font-dm-sans), -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-heading: var(--font-dm-sans), sans-serif;
+  --font-body: var(--font-dm-sans), sans-serif;
 }
 
 :root {
@@ -33,7 +33,7 @@ body {
 }
 
 body {
-  font-family: 'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+  font-family: var(--font-dm-sans), -apple-system, BlinkMacSystemFont, sans-serif;
   background: var(--background);
   color: var(--foreground);
   letter-spacing: -0.015em;
@@ -48,18 +48,18 @@ h3,
 h4,
 h5,
 h6 {
-  font-family: 'DM Sans', sans-serif;
+  font-family: var(--font-dm-sans), sans-serif;
   letter-spacing: -0.03em;
   font-weight: 700;
 }
 
 .font-heading {
-  font-family: 'DM Sans', sans-serif;
+  font-family: var(--font-dm-sans), sans-serif;
   letter-spacing: -0.03em;
 }
 
 .font-body {
-  font-family: 'DM Sans', sans-serif;
+  font-family: var(--font-dm-sans), sans-serif;
 }
 
 /* High-performance hardware accelerated Liquid Glass effect for light mode */
@@ -503,7 +503,27 @@ table.data td {
     border-color: #a7f3d0;
   }
 }
-/* Navbar ink while it floats bare over the dark home hero. */
+/* Entrances that run from first paint, before any JS. They start visible: hidden text would hold back LCP. */
+@keyframes hero-word-settle {
+  from { transform: translateY(45%); }
+}
+@keyframes nav-settle {
+  from { transform: translateY(-8px); }
+}
+.hero-word {
+  animation: hero-word-settle 0.5s cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+.nav-enter {
+  animation: nav-settle 0.5s cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .hero-word,
+  .nav-enter {
+    animation: none;
+  }
+}
+
+/* Navbar ink while it floats over the dark home hero. */
 .nav-dark .nav-logo {
   filter: invert(1);
 }
