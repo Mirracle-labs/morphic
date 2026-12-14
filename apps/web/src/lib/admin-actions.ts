@@ -953,10 +953,13 @@ export async function createRedeemCodes(_prev: GenerateCodesState, formData: For
 export async function toggleRedeemCode(formData: FormData) {
   const admin = await requireAdminPerm('codes:write');
   const id = String(formData.get('id'));
-  const [rc] = await db.select({ active: s.redeemCodes.active }).from(s.redeemCodes).where(eq(s.redeemCodes.id, id)).limit(1);
+  // The form states the wanted value, so a stale page cannot flip a disabled code back on.
+  const wanted = formData.get('active');
+  if (wanted !== 'true' && wanted !== 'false') return;
+  const active = wanted === 'true';
+  const [rc] = await db.update(s.redeemCodes).set({ active }).where(eq(s.redeemCodes.id, id)).returning({ id: s.redeemCodes.id });
   if (!rc) return;
-  await db.update(s.redeemCodes).set({ active: !rc.active }).where(eq(s.redeemCodes.id, id));
-  await audit(admin.id, rc.active ? 'disable_code' : 'enable_code', 'redeem_code', id);
+  await audit(admin.id, active ? 'enable_code' : 'disable_code', 'redeem_code', id);
   revalidatePath('/admin/codes');
   revalidatePath('/dashboard/redeem');
 }

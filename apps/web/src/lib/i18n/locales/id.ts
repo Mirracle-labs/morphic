@@ -635,6 +635,7 @@ export const id = {
         neverExpires: 'selamanya',
         noCodes: 'Belum ada kode voucher.',
         recentVouchers: 'voucher terbaru',
+        blockedByPayment: 'Terblokir',
       },
       audit: {
         title: 'Jejak Audit Aktivitas',
