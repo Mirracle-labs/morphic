@@ -228,7 +228,7 @@ Wait for the cache TTL, then request.
 
 Expected:
 
-- HTTP `5xx` (the last normalized failure; a `500` upstream normally maps to `502 provider_error`)
+- HTTP `5xx` (the last normalized failure; a `500` upstream normally maps to `503 provider_error`)
 - no upstream body or upstream status leaked to the client
 - `request_logs.status = 'error'`
 - `attempts = 2` (or `MAX_POOL_ATTEMPTS`, whichever is lower)

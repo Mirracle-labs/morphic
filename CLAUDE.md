@@ -59,7 +59,7 @@ pnpm lint
 - `pnpm test:api`: API suite (node:test through tsx, real database). Settings come from `.env.test`; see `.env.test.example`.
 - `pnpm --filter @morphic/shared test`: credit math and shared helpers. `pnpm test` does not run these.
 
-CI (`.github/workflows/ci.yml`) runs typecheck, lint, the docs check and all three test suites on every pull request. It fails if an API test is skipped.
+CI (`.github/workflows/ci.yml`) runs typecheck, lint, the docs check, all three test suites and the DB tokenomics tests (`packages/db/src/billing.tokenomics.test.ts`) on every pull request. It fails if an API test is skipped.
 
 Check that `.env.test` points at a test database before running the API suite, because it writes and deletes data. The mirror integration tests need their own extra databases, and those need every migration too.
 

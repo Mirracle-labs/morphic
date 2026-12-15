@@ -6,6 +6,8 @@ Last updated: 2026-10-23.
 Scope: inbound OpenAI/Anthropic compatibility for the Hono gateway (`apps/api`).
 Current gateway behaviour: `apps/api/AGENTS.md`. The pooling plan these notes follow is historical: `docs/api/plan-pooling-providers.md`.
 
+> **Changed since these notes (2026-12-15).** Where they differ, `apps/api/AGENTS.md` is right: provider failures answer `503`, not `502` or `504`, with new messages; a 402 distinguishes held credits; an idle provider stream has its own message; and images are handled as described below.
+
 ---
 
 ## 1. Environment
@@ -340,7 +342,7 @@ The seed also has a **D9 preview** (`section 4b`) that lists enabled rows with a
 
 - OpenAI: non-empty `tools` ⇒ `tools`; any `image_url` content part ⇒ `vision`.
 - Anthropic: non-empty `tools` ⇒ `tools`; any `image` block in a user message ⇒ `vision`. Images inside `tool_result` are translated to text and do not require vision.
-- Legacy candidates (`models.capabilities`) are permissive: `no-tools` / `no-vision` tokens deny; everything else defaults to tools/vision allowed, preserving pre-Phase-4 behaviour.
+- Legacy candidates (`models.capabilities`) are permissive: `no-tools` / `no-vision` tokens deny; everything else defaults to tools/vision allowed, preserving pre-Phase-4 behaviour. (No longer true for vision since 2026-12-15: images are read only when `capabilities` claim `vision` or `multimodal`, and a model that cannot read one is still served, without it.)
 - Pool entries are filtered by capability, `api_format != 'openai'`, and D9 context before ordering. Pool and legacy sources stay mutually exclusive (D2).
 
 Refusals:

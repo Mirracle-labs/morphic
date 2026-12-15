@@ -15,9 +15,14 @@ Paths are under `apps/api/src/`.
 | `domain/completion.ts` | Route plan, reserve, failover, settle, log. Shared by all three endpoints |
 | `domain/router.ts` | Routing snapshot, provider pool, upstream call, timeouts, upstream error classes |
 | `domain/circuit-breaker.ts`, `domain/provider-capabilities.ts` | Circuits per provider and model; capability filtering |
+| `domain/images.ts` | Serving images on a model that cannot read them |
+| `domain/client-messages.ts` | The sentences clients read when a provider request fails |
+| `domain/stream-break.ts` | Idle-timeout message and the broken-stream server log |
 | `domain/normalize.ts` | Message cleanup, used by the chat handler and the Anthropic translator |
 | `lib/sse-sanitize.ts` | Removes provider identity from upstream responses |
 | `middleware/auth.ts` | API keys, rate limit, concurrency |
+
+What clients see (errors, statuses, warnings) is also documented in `docs/api/API_DOCUMENTATION.md`; change both together.
 
 `/v1/messages` is mounted only when `ANTHROPIC_ENABLED=true`, and `/v1/responses` only when `RESPONSES_API_ENABLED=true`.
 
