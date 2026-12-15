@@ -15,6 +15,7 @@ import {
 import { formatCredits } from '@/lib/utils';
 import { useTranslation } from '@/lib/i18n';
 import { Trash2, AlertTriangle, Loader2, Check } from 'lucide-react';
+import { ActionForm } from '../action-form';
 
 export interface UserItem {
   id: string;
@@ -38,7 +39,8 @@ export function UsersTable({ users, currentAdminId, currentAdminRole }: UsersTab
   const canAdjustCredits = hasAdminPermission(currentAdminRole, 'finance:write');
   const canSuspend = hasAdminPermission(currentAdminRole, 'users:write');
   const canDelete = hasAdminPermission(currentAdminRole, 'users:delete');
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
+  const en = locale === 'en';
   const [selectedUserForDelete, setSelectedUserForDelete] = useState<UserItem | null>(null);
   const [isPending, startTransition] = useTransition();
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -137,7 +139,12 @@ export function UsersTable({ users, currentAdminId, currentAdminRole }: UsersTab
                     </td>
                     <td className="py-3 px-3">
                       {canEditRoles && !isSelf ? (
-                        <form action={updateUserRole} className="inline-flex items-center gap-1">
+                        <ActionForm
+                          action={updateUserRole}
+                          className="inline-flex items-center gap-1"
+                          submitLabel="Save"
+                          submitClassName="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-semibold rounded-lg border border-neutral-200 bg-white hover:bg-neutral-100 text-neutral-900 cursor-pointer"
+                        >
                           <input type="hidden" name="id" value={u.id} />
                           <select
                             name="role"
@@ -151,13 +158,7 @@ export function UsersTable({ users, currentAdminId, currentAdminRole }: UsersTab
                               </option>
                             ))}
                           </select>
-                          <button
-                            type="submit"
-                            className="px-2 py-1 text-[10px] font-semibold rounded-lg border border-neutral-200 bg-white hover:bg-neutral-100 text-neutral-900 cursor-pointer"
-                          >
-                            Save
-                          </button>
-                        </form>
+                        </ActionForm>
                       ) : (
                         <span
                           className={`inline-flex items-center px-2 py-0.5 rounded-md font-mono text-[10px] font-bold uppercase tracking-wider ${
@@ -196,7 +197,24 @@ export function UsersTable({ users, currentAdminId, currentAdminRole }: UsersTab
                       <div className="flex items-center justify-end gap-1.5">
                         {/* Adjust credits form */}
                         {canAdjustCredits && (
-                          <form action={adjustUserCredits} className="flex items-center gap-1">
+                          <ActionForm
+                            action={adjustUserCredits}
+                            className="flex items-center gap-1"
+                            resetOnSuccess
+                            submitLabel={t.admin.users.adjustBtn}
+                            submitTitle={t.admin.users.adjustBtn}
+                            submitClassName="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold rounded-lg border border-neutral-200 bg-white hover:bg-neutral-100 text-neutral-900 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950 cursor-pointer shadow-2xs whitespace-nowrap"
+                            confirm={{
+                              title: en ? 'Confirm credit adjustment' : 'Konfirmasi penyesuaian kredit',
+                              description: en
+                                ? `Record an admin credit adjustment in the ledger and update wallet balance for ${u.email}?`
+                                : `Catat penyesuaian kredit admin di ledger dan perbarui saldo wallet untuk ${u.email}?`,
+                              confirmLabel: en ? 'Apply adjustment' : 'Terapkan kredit',
+                              tone: 'warning',
+                              amountField: 'amount',
+                              amountLabel: en ? 'Credit change' : 'Perubahan kredit',
+                            }}
+                          >
                             <input type="hidden" name="id" value={u.id} />
                             <label htmlFor={`adjust-${u.id}`} className="sr-only">
                               Adjust credits for {u.email}
@@ -209,31 +227,42 @@ export function UsersTable({ users, currentAdminId, currentAdminRole }: UsersTab
                               className="w-20 px-2 py-1 text-xs rounded-lg border border-neutral-200 bg-neutral-50 text-neutral-900 placeholder:text-neutral-500 font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950"
                               placeholder={t.admin.users.adjustPlaceholder}
                             />
-                            <button
-                              type="submit"
-                              title={t.admin.users.adjustBtn}
-                              className="px-2 py-1 text-xs font-semibold rounded-lg border border-neutral-200 bg-white hover:bg-neutral-100 text-neutral-900 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950 cursor-pointer shadow-2xs whitespace-nowrap"
-                            >
-                              {t.admin.users.adjustBtn}
-                            </button>
-                          </form>
+                          </ActionForm>
                         )}
 
                         {/* Suspend / Unsuspend button */}
                         {!isSelf && canSuspend && (
-                          <form action={toggleUserSuspension}>
+                          <ActionForm
+                            action={toggleUserSuspension}
+                            submitLabel={u.suspended ? t.admin.users.unsuspendBtn : t.admin.users.suspendBtn}
+                            submitClassName={`inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950 cursor-pointer shadow-2xs whitespace-nowrap ${
+                              u.suspended
+                                ? 'border-neutral-200 bg-white text-neutral-800 hover:bg-neutral-100'
+                                : 'border-amber-200 bg-white text-amber-700 hover:bg-amber-50'
+                            }`}
+                            confirm={{
+                              title: u.suspended
+                                ? en
+                                  ? 'Unsuspend account'
+                                  : 'Aktifkan kembali akun'
+                                : en
+                                  ? 'Suspend account'
+                                  : 'Tangguhkan akun',
+                              description: u.suspended
+                                ? en
+                                  ? `Restore dashboard and API key access for ${u.email}?`
+                                  : `Pulihkan akses dashboard dan API key untuk ${u.email}?`
+                                : en
+                                  ? `Suspend ${u.email}? Their API keys and dashboard access will be blocked immediately and a notification email will be sent.`
+                                  : `Tangguhkan ${u.email}? Akses API key dan dashboard akan langsung dihentikan serta email notifikasi akan dikirim.`,
+                              confirmLabel: u.suspended
+                                ? t.admin.users.unsuspendBtn
+                                : t.admin.users.suspendBtn,
+                              tone: u.suspended ? 'default' : 'warning',
+                            }}
+                          >
                             <input type="hidden" name="id" value={u.id} />
-                            <button
-                              type="submit"
-                              className={`px-2 py-1 text-xs font-semibold rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950 cursor-pointer shadow-2xs whitespace-nowrap ${
-                                u.suspended
-                                  ? 'border-neutral-200 bg-white text-neutral-800 hover:bg-neutral-100'
-                                  : 'border-amber-200 bg-white text-amber-700 hover:bg-amber-50'
-                              }`}
-                            >
-                              {u.suspended ? t.admin.users.unsuspendBtn : t.admin.users.suspendBtn}
-                            </button>
-                          </form>
+                          </ActionForm>
                         )}
 
                         {/* Delete User Button */}

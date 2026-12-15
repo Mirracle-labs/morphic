@@ -444,8 +444,9 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
     // No reservation exists yet, so there is nothing to release.
     if (plan.unsupportedCapabilities.length > 0) {
       // The model exists and has usable providers, but none of them can serve the
-      // tools/vision this request uses. This is a client-request problem (400),
-      // not a provider configuration/availability problem.
+      // tools this request uses. This is a client-request problem (400), not a provider
+      // configuration/availability problem. Images never end up here: a model that cannot
+      // read them is still served, with the images replaced by a note (domain/images.ts).
       const capabilities = [...plan.unsupportedCapabilities];
       logRequest({
         requestId,
@@ -564,7 +565,7 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
       });
     } catch (error) {
       // No response headers within the total budget means nothing reached the client yet, so it fails over
-      // like a missed first byte instead of ending the request with a 504.
+      // like a missed first byte instead of ending the request with a gateway timeout.
       const thrown = classifyAttemptError(error, signal);
       const kind = thrown === 'timeout' ? 'ttfb_timeout' : thrown;
       const norm = normalizeUpstreamError(kind);
@@ -587,7 +588,7 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
       // Internal only: status is never returned to the client.
       const errText = await res.text().catch(() => '');
       // Internal only. A 4xx message says which field the upstream refused (e.g. "parallel_tool_calls is not
-      // supported"); without it a 502 cannot be debugged. Capped short so it cannot carry a whole prompt.
+      // supported"); without it a failed provider call cannot be debugged. Capped short so it cannot carry a whole prompt.
       console.warn('[gateway] upstream status', {
         requestId,
         provider: candidate.providerName,
@@ -660,11 +661,11 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
   };
 
   const promptTokens = estimateBodyTokens(initialBody);
-  // The reservation is a transaction of several round trips to the database, which sits far from the API
-  // (about 2 s). For a user whose last reservation went through, the request is dispatched and streamed
-  // while it runs. If it is then refused, the upstream call is aborted and the request is not charged, so
-  // a user whose balance has just run out gets at most those seconds of output for free. Everyone else
-  // waits for the reservation before anything is dispatched.
+  // The reservation is a transaction of several round trips to the database, so it adds a few hundred
+  // milliseconds before anything is dispatched. For a user whose last reservation went through, the
+  // request is dispatched and streamed while it runs. If it is then refused, the upstream call is aborted
+  // and the request is not charged, so a user whose balance has just run out gets at most that short
+  // window of output for free. Everyone else waits for the reservation before anything is dispatched.
   const speculative = recentlyReserved(userId);
   const speculate = new AbortController();
   const attemptSignal = speculative

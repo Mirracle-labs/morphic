@@ -7,12 +7,14 @@ import { getServerTranslation } from '@/lib/i18n/server';
 import { readyModelIds } from '@morphic/shared/model-readiness';
 import { ModelsTable } from './models-table';
 import { AddModelForm, AddPoolEntryForm } from './models-forms';
+import { ActionForm } from '../action-form';
 import { Cpu, Layers, Plus, Trash2 } from 'lucide-react';
 
 export default async function AdminModels() {
   const admin = await requireAdmin('catalog:read');
   const canWrite = hasAdminPermission(admin.role, 'catalog:write');
-  const { t } = await getServerTranslation();
+  const { t, locale } = await getServerTranslation();
+  const en = locale === 'en';
 
   const [models, providers, poolEntries] = await Promise.all([
     db
@@ -190,25 +192,29 @@ export default async function AdminModels() {
                     {canWrite && (
                       <td className="py-2.5 px-3">
                         <div className="flex items-center justify-end gap-1.5">
-                          <form action={toggleModelPoolEntry}>
+                          <ActionForm
+                            action={toggleModelPoolEntry}
+                            submitLabel={entry.isEnabled ? 'Disable' : 'Enable'}
+                            submitClassName="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded-lg border border-neutral-200 bg-white hover:bg-neutral-100 text-neutral-800 cursor-pointer"
+                          >
                             <input type="hidden" name="id" value={entry.id} />
-                            <button
-                              type="submit"
-                              className="px-2 py-1 text-[11px] font-semibold rounded-lg border border-neutral-200 bg-white hover:bg-neutral-100 text-neutral-800 cursor-pointer"
-                            >
-                              {entry.isEnabled ? 'Disable' : 'Enable'}
-                            </button>
-                          </form>
-                          <form action={deleteModelPoolEntry}>
+                          </ActionForm>
+                          <ActionForm
+                            action={deleteModelPoolEntry}
+                            submitIcon={<Trash2 className="w-3.5 h-3.5" />}
+                            submitAriaLabel={`Delete pool entry ${entry.providerName}`}
+                            submitClassName="inline-flex items-center justify-center p-1.5 rounded-lg border border-red-200 text-red-600 hover:bg-red-50 cursor-pointer"
+                            confirm={{
+                              title: en ? 'Remove pool entry' : 'Hapus entri pool',
+                              description: en
+                                ? `Remove ${entry.providerName} (${entry.providerModelId}) from ${entry.publicModelId}'s routing pool? Requests will no longer route to this entry.`
+                                : `Hapus ${entry.providerName} (${entry.providerModelId}) dari pool routing ${entry.publicModelId}? Request tidak akan lagi diarahkan ke entri ini.`,
+                              confirmLabel: en ? 'Remove entry' : 'Hapus entri',
+                              tone: 'danger',
+                            }}
+                          >
                             <input type="hidden" name="id" value={entry.id} />
-                            <button
-                              type="submit"
-                              aria-label={`Delete pool entry ${entry.providerName}`}
-                              className="p-1.5 rounded-lg border border-red-200 text-red-600 hover:bg-red-50 cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </form>
+                          </ActionForm>
                         </div>
                       </td>
                     )}

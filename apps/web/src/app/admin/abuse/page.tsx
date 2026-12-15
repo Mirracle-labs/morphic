@@ -17,6 +17,7 @@ import { cappedCount } from '@/lib/capped-count';
 import { Pager } from '@/components/Pager';
 import { ShieldAlert, RefreshCw, Plus } from 'lucide-react';
 import { UserCell } from '../user-cell';
+import { ActionForm } from '../action-form';
 
 export const dynamic = 'force-dynamic';
 
@@ -156,15 +157,13 @@ export default async function AdminAbuseQueuePage({
             {en ? 'View Live Signals' : 'Lihat Sinyal Live (/admin/alerts)'}
           </Link>
           {canWrite && (
-            <form action={syncAbuseCasesFromSignals}>
-              <button
-                type="submit"
-                className="inline-flex items-center gap-1.5 rounded-xl bg-neutral-950 px-3.5 py-2 text-xs font-bold text-white hover:bg-neutral-800"
-              >
-                <RefreshCw className="h-3.5 w-3.5" />
-                {en ? 'Sync Anomaly Signals' : 'Tarik Sinyal Anomali Baru'}
-              </button>
-            </form>
+            <ActionForm
+              action={syncAbuseCasesFromSignals}
+              submitIcon={<RefreshCw className="h-3.5 w-3.5" />}
+              submitLabel={en ? 'Sync Anomaly Signals' : 'Tarik Sinyal Anomali Baru'}
+              pendingLabel={en ? 'Syncing...' : 'Menarik sinyal...'}
+              submitClassName="inline-flex items-center gap-1.5 rounded-xl bg-neutral-950 px-3.5 py-2 text-xs font-bold text-white hover:bg-neutral-800 cursor-pointer"
+            />
           )}
         </div>
       </div>

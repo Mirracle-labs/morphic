@@ -2,6 +2,7 @@ import { desc, eq } from 'drizzle-orm';
 import { db, schema as s } from '@morphic/db';
 import { requireAdmin } from '@/lib/actions';
 import { toggleRedeemCode } from '@/lib/admin-actions';
+import { ActionForm } from '../action-form';
 import { RedeemCodeGenerator } from '@/components/RedeemCodeGenerator';
 import { getServerTranslation } from '@/lib/i18n/server';
 import { formatCredits } from '@/lib/utils';
@@ -135,16 +136,15 @@ export default async function AdminCodes({
                       </span>
                     </td>
                     <td className="py-3 px-4 text-right">
-                      <form action={toggleRedeemCode} className="inline-block">
+                      <ActionForm
+                        action={toggleRedeemCode}
+                        className="inline-block"
+                        submitLabel={c.active ? t.admin.codes.disableBtn : t.admin.codes.enableBtn}
+                        submitClassName="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-lg border border-neutral-200 bg-white hover:bg-neutral-100 text-neutral-900 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950 cursor-pointer shadow-2xs"
+                      >
                         <input type="hidden" name="id" value={c.id} />
                         <input type="hidden" name="active" value={String(!c.active)} />
-                        <button
-                          type="submit"
-                          className="px-2.5 py-1 text-xs font-semibold rounded-lg border border-neutral-200 bg-white hover:bg-neutral-100 text-neutral-900 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950 cursor-pointer shadow-2xs"
-                        >
-                          {c.active ? t.admin.codes.disableBtn : t.admin.codes.enableBtn}
-                        </button>
-                      </form>
+                      </ActionForm>
                     </td>
                   </tr>
                   );

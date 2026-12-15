@@ -42,6 +42,10 @@ These rules bind every agent that works here together with another one, for exam
 
 `routes/` mounts endpoints (`anthropic`, `quickstart` and `webhooks` hold their handlers too), `handlers/` holds the other request handlers, `responses/` translates the Responses API, `openapi/` only describes the API for `/openapi.json`, `domain/` holds routing, completion and protocol logic, `middleware/` holds auth and guards. `lib/` is split into `db-sync/`, `payments/`, `infra/` (Redis, job leases, intervals, runtime env) and single helpers at its root.
 
+## apps/web admin actions
+
+An admin action never fails or succeeds silently. A server action in `apps/web/src/lib/admin-actions.ts` that an admin form calls returns `AdminActionResult` (`apps/web/src/lib/admin-action-result.ts`): `{ ok, message }`, with a specific message in both languages for success, refusal and not-found. It never ends in a bare `return;`. The form is `ActionForm` (`apps/web/src/app/admin/action-form.tsx`), which locks the button while the action runs, asks for confirmation when `confirm` is set (use it for deletes, suspensions and anything that moves credits), and shows the result. Results go to one toast host in the admin layout (`apps/web/src/lib/admin-toast.ts`), not to state inside the form, because a successful action often removes its own row. An action refused for a lapsed admin OTP throws; `ActionForm` sends the admin to `/admin/verify` instead of showing an error.
+
 ## Local development
 
 Postgres and Redis: `docker compose up -d postgres redis`, or local installs. The DB layer picks the driver from the `DATABASE_URL` host: Neon (HTTP/WS) for `*.neon.tech`, postgres-js otherwise (`packages/db/src/index.ts`).
@@ -59,7 +63,7 @@ pnpm lint
 - `pnpm test:api`: API suite (node:test through tsx, real database). Settings come from `.env.test`; see `.env.test.example`.
 - `pnpm --filter @morphic/shared test`: credit math and shared helpers. `pnpm test` does not run these.
 
-CI (`.github/workflows/ci.yml`) runs typecheck, lint, the docs check, all three test suites and the DB tokenomics tests (`packages/db/src/billing.tokenomics.test.ts`) on every pull request. It fails if an API test is skipped.
+CI (`.github/workflows/ci.yml`) runs typecheck, lint, the docs check, all three test suites, the web build (`next build`, no secrets needed) and the DB tests (`packages/db/src/billing.tokenomics.test.ts`, `packages/db/src/catalog-delete.test.ts`) on every pull request. It fails if an API test is skipped. It does not click through the UI and it does not deploy: a green run does not mean the dashboard shows the change.
 
 Check that `.env.test` points at a test database before running the API suite, because it writes and deletes data. The mirror integration tests need their own extra databases, and those need every migration too.
 

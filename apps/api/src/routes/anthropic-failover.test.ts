@@ -227,6 +227,8 @@ afterEach(() => {
 });
 
 after(async () => {
+  // A settlement still writing would deadlock with the deletes below, which null out the rows it holds.
+  await drainSettlements();
   await new Promise<void>((resolve) => gateway.close(() => resolve()));
   if (created.poolIds.length) {
     await db.delete(s.modelProviderPool).where(inArray(s.modelProviderPool.id, created.poolIds));

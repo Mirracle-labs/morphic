@@ -99,7 +99,9 @@ export function legacyCapabilities(claims: unknown): {
     : [];
   return {
     supportsTools: !list.includes('no-tools'),
-    // Images are forwarded only when claimed: a forgotten claim refuses an image instead of failing at the provider.
+    // Images are forwarded only when claimed. An entry without the claim is a text-only fallback: it still
+    // serves the request, with each image replaced by a note (domain/images.ts), and is tried after the
+    // entries that can read images.
     supportsVision: (list.includes('vision') || list.includes('multimodal')) && !list.includes('no-vision'),
     supportsReasoning: list.includes('reasoning'),
   };

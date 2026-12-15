@@ -23,6 +23,15 @@ import { invalidate, memo } from '@/lib/memo';
 import { parsePackageForm } from '@/lib/package-form';
 import { isUuid, parseModelForm } from '@/lib/model-form';
 import { getServerTranslation } from '@/lib/i18n/server';
+import {
+  formatCreditAdjustmentMessage,
+  formatReconcileMessage,
+  formatReleaseStuckMessage,
+  formatSyncAbuseMessage,
+  parseAnnouncementInput,
+  parseCreditAdjustment,
+  type AdminActionResult,
+} from '@/lib/admin-action-result';
 import { multiplier, UNLIMITED_MAX_OUTPUT_MULTIPLIER } from '@morphic/shared/credits';
 import { isUserRole, type AdminPermission } from '@morphic/shared/admin-rbac';
 import { sendEmail } from '@morphic/shared/email';
@@ -57,16 +66,29 @@ function randomCodeSuffix(len = 12): string {
   return out;
 }
 
-export async function toggleUserSuspension(formData: FormData) {
+export async function toggleUserSuspension(formData: FormData): Promise<AdminActionResult> {
   const admin = await requireAdminPerm('users:write');
-  const id = String(formData.get('id'));
-  if (id === admin.id) return;
+  const en = (await getServerTranslation()).locale === 'en';
+  const id = String(formData.get('id') ?? '').trim();
+  if (!isUuid(id)) {
+    return { ok: false, message: en ? 'Invalid user ID.' : 'ID pengguna tidak valid.' };
+  }
+  if (id === admin.id) {
+    return {
+      ok: false,
+      message: en
+        ? 'You cannot suspend or unsuspend your own account.'
+        : 'Anda tidak dapat menangguhkan akun Anda sendiri.',
+    };
+  }
   const [u] = await db
     .select({ suspended: s.users.suspended, email: s.users.email, deletedAt: s.users.deletedAt })
     .from(s.users)
     .where(eq(s.users.id, id))
     .limit(1);
-  if (!u) return;
+  if (!u) {
+    return { ok: false, message: en ? 'User not found.' : 'Pengguna tidak ditemukan.' };
+  }
   const nextSuspended = !u.suspended;
   await db.update(s.users).set({ suspended: nextSuspended }).where(eq(s.users.id, id));
   await audit(admin.id, u.suspended ? 'unsuspend' : 'suspend', 'user', id);
@@ -79,22 +101,53 @@ export async function toggleUserSuspension(formData: FormData) {
     }).catch((err) => console.error('[toggleUserSuspension] suspension email failed:', err));
   }
   revalidatePath('/admin/users');
+  return {
+    ok: true,
+    message: nextSuspended
+      ? en
+        ? `Account ${u.email} suspended.`
+        : `Akun ${u.email} ditangguhkan.`
+      : en
+        ? `Account ${u.email} restored (unsuspended).`
+        : `Akun ${u.email} diaktifkan kembali.`,
+  };
 }
 
-export async function updateUserRole(formData: FormData) {
+export async function updateUserRole(formData: FormData): Promise<AdminActionResult> {
   const admin = await requireAdminPerm('users:role');
+  const en = (await getServerTranslation()).locale === 'en';
   const id = String(formData.get('id') ?? '').trim();
   const nextRole = String(formData.get('role') ?? '').trim();
-  if (!id || !isUserRole(nextRole)) return;
+  if (!isUuid(id) || !isUserRole(nextRole)) {
+    return {
+      ok: false,
+      message: en ? 'Invalid user ID or role.' : 'ID pengguna atau role tidak valid.',
+    };
+  }
   if (id === admin.id) {
-    throw new Error('Anda tidak dapat mengubah role akun Anda sendiri.');
+    return {
+      ok: false,
+      message: en
+        ? 'You cannot change your own account role.'
+        : 'Anda tidak dapat mengubah role akun Anda sendiri.',
+    };
   }
   const [target] = await db
     .select({ id: s.users.id, email: s.users.email, role: s.users.role })
     .from(s.users)
     .where(eq(s.users.id, id))
     .limit(1);
-  if (!target || target.role === nextRole) return;
+  if (!target) {
+    return { ok: false, message: en ? 'User not found.' : 'Pengguna tidak ditemukan.' };
+  }
+  if (target.role === nextRole) {
+    return {
+      ok: true,
+      message: en
+        ? `Role for ${target.email} is already ${nextRole}.`
+        : `Role ${target.email} sudah ${nextRole}.`,
+    };
+  }
   await db
     .update(s.users)
     .set({ role: nextRole, updatedAt: new Date() })
@@ -105,21 +158,51 @@ export async function updateUserRole(formData: FormData) {
     newRole: nextRole,
   });
   revalidatePath('/admin/users');
+  return {
+    ok: true,
+    message: en
+      ? `Role for ${target.email} changed from ${target.role} to ${nextRole}.`
+      : `Role ${target.email} diubah dari ${target.role} menjadi ${nextRole}.`,
+  };
 }
 
-export async function adjustUserCredits(formData: FormData) {
+export async function adjustUserCredits(formData: FormData): Promise<AdminActionResult> {
   const admin = await requireAdminPerm('finance:write');
-  const id = String(formData.get('id'));
-  const amount = Number(formData.get('amount'));
-  if (!id || !Number.isFinite(amount) || amount === 0) return;
+  const en = (await getServerTranslation()).locale === 'en';
+  const id = String(formData.get('id') ?? '').trim();
+  if (!isUuid(id)) {
+    return { ok: false, message: en ? 'Invalid user ID.' : 'ID pengguna tidak valid.' };
+  }
+  const parsed = parseCreditAdjustment(String(formData.get('amount') ?? ''), en);
+  if (!parsed.ok) return parsed;
+
+  const [user] = await db
+    .select({ id: s.users.id, email: s.users.email })
+    .from(s.users)
+    .where(eq(s.users.id, id))
+    .limit(1);
+  if (!user) {
+    return { ok: false, message: en ? 'User not found.' : 'Pengguna tidak ditemukan.' };
+  }
+
   await grantCredits({
     userId: id,
-    amount,
+    amount: parsed.amount,
     entryType: 'admin_adjustment',
     reference: `admin:${admin.id}`,
   });
-  await audit(admin.id, 'adjust_credits', 'user', id, { amount });
+  const newBalance = await getBalance(id);
+  await audit(admin.id, 'adjust_credits', 'user', id, { amount: parsed.amount, newBalance });
   revalidatePath('/admin/users');
+  return {
+    ok: true,
+    message: formatCreditAdjustmentMessage({
+      email: user.email,
+      amount: parsed.amount,
+      newBalance,
+      en,
+    }),
+  };
 }
 
 export async function deleteUserByAdmin(formData: FormData) {
@@ -588,16 +671,28 @@ export async function saveModelPoolEntry(formData: FormData): Promise<ModelActio
   };
 }
 
-export async function toggleModelPoolEntry(formData: FormData) {
+export async function toggleModelPoolEntry(formData: FormData): Promise<AdminActionResult> {
   const admin = await requireAdminPerm('catalog:write');
+  const en = (await getServerTranslation()).locale === 'en';
   const id = String(formData.get('id') || '').trim();
-  if (!id) return;
+  if (!isUuid(id)) {
+    return { ok: false, message: en ? 'Invalid pool entry ID.' : 'ID entri pool tidak valid.' };
+  }
   const [entry] = await db
-    .select({ id: s.modelProviderPool.id, isEnabled: s.modelProviderPool.isEnabled })
+    .select({
+      id: s.modelProviderPool.id,
+      isEnabled: s.modelProviderPool.isEnabled,
+      publicModelId: s.models.publicModelId,
+      providerName: s.providers.name,
+    })
     .from(s.modelProviderPool)
+    .innerJoin(s.models, eq(s.modelProviderPool.modelId, s.models.id))
+    .innerJoin(s.providers, eq(s.modelProviderPool.providerId, s.providers.id))
     .where(eq(s.modelProviderPool.id, id))
     .limit(1);
-  if (!entry) return;
+  if (!entry) {
+    return { ok: false, message: en ? 'Pool entry not found.' : 'Entri pool tidak ditemukan.' };
+  }
   const nextEnabled = !entry.isEnabled;
   await db
     .update(s.modelProviderPool)
@@ -606,27 +701,52 @@ export async function toggleModelPoolEntry(formData: FormData) {
   await audit(admin.id, nextEnabled ? 'enable_pool_entry' : 'disable_pool_entry', 'model_provider_pool', id);
   revalidatePath('/admin/models');
   invalidateCatalog();
+  return {
+    ok: true,
+    message: nextEnabled
+      ? en
+        ? `Pool entry ${entry.publicModelId} (${entry.providerName}) enabled.`
+        : `Entri pool ${entry.publicModelId} (${entry.providerName}) diaktifkan.`
+      : en
+        ? `Pool entry ${entry.publicModelId} (${entry.providerName}) disabled.`
+        : `Entri pool ${entry.publicModelId} (${entry.providerName}) dinonaktifkan.`,
+  };
 }
 
-export async function deleteModelPoolEntry(formData: FormData) {
+export async function deleteModelPoolEntry(formData: FormData): Promise<AdminActionResult> {
   const admin = await requireAdminPerm('catalog:write');
+  const en = (await getServerTranslation()).locale === 'en';
   const id = String(formData.get('id') || '').trim();
-  if (!id) return;
+  if (!isUuid(id)) {
+    return { ok: false, message: en ? 'Invalid pool entry ID.' : 'ID entri pool tidak valid.' };
+  }
   const [entry] = await db
     .select({
       id: s.modelProviderPool.id,
       modelId: s.modelProviderPool.modelId,
       providerId: s.modelProviderPool.providerId,
       providerModelId: s.modelProviderPool.providerModelId,
+      publicModelId: s.models.publicModelId,
+      providerName: s.providers.name,
     })
     .from(s.modelProviderPool)
+    .innerJoin(s.models, eq(s.modelProviderPool.modelId, s.models.id))
+    .innerJoin(s.providers, eq(s.modelProviderPool.providerId, s.providers.id))
     .where(eq(s.modelProviderPool.id, id))
     .limit(1);
-  if (!entry) return;
+  if (!entry) {
+    return { ok: false, message: en ? 'Pool entry not found.' : 'Entri pool tidak ditemukan.' };
+  }
   await db.delete(s.modelProviderPool).where(eq(s.modelProviderPool.id, id));
   await audit(admin.id, 'delete', 'model_provider_pool', id, entry);
   revalidatePath('/admin/models');
   invalidateCatalog();
+  return {
+    ok: true,
+    message: en
+      ? `Pool entry ${entry.publicModelId} (${entry.providerName}) deleted.`
+      : `Entri pool ${entry.publicModelId} (${entry.providerName}) berhasil dihapus.`,
+  };
 }
 
 /** Stored keys of a provider, decrypted. An env reference holds no stored keys. */
@@ -1191,63 +1311,132 @@ export async function createRedeemCodes(_prev: GenerateCodesState, formData: For
   return { ok: true, message: `${inserted.length} kode dibuat.`, codes: inserted.map((r) => r.code) };
 }
 
-export async function toggleRedeemCode(formData: FormData) {
+export async function toggleRedeemCode(formData: FormData): Promise<AdminActionResult> {
   const admin = await requireAdminPerm('codes:write');
-  const id = String(formData.get('id'));
+  const en = (await getServerTranslation()).locale === 'en';
+  const id = String(formData.get('id') ?? '').trim();
   // The form states the wanted value, so a stale page cannot flip a disabled code back on.
   const wanted = formData.get('active');
-  if (wanted !== 'true' && wanted !== 'false') return;
+  if (!isUuid(id) || (wanted !== 'true' && wanted !== 'false')) {
+    return {
+      ok: false,
+      message: en ? 'Invalid redeem code request.' : 'Permintaan ubah status kode redeem tidak valid.',
+    };
+  }
   const active = wanted === 'true';
-  const [rc] = await db.update(s.redeemCodes).set({ active }).where(eq(s.redeemCodes.id, id)).returning({ id: s.redeemCodes.id });
-  if (!rc) return;
+  const [rc] = await db
+    .update(s.redeemCodes)
+    .set({ active })
+    .where(eq(s.redeemCodes.id, id))
+    .returning({ id: s.redeemCodes.id, code: s.redeemCodes.code });
+  if (!rc) {
+    return { ok: false, message: en ? 'Redeem code not found.' : 'Kode redeem tidak ditemukan.' };
+  }
   await audit(admin.id, active ? 'enable_code' : 'disable_code', 'redeem_code', id);
   revalidatePath('/admin/codes');
   revalidatePath('/dashboard/redeem');
+  return {
+    ok: true,
+    message: active
+      ? en
+        ? `Redeem code ${rc.code} enabled.`
+        : `Kode redeem ${rc.code} diaktifkan.`
+      : en
+        ? `Redeem code ${rc.code} disabled.`
+        : `Kode redeem ${rc.code} dinonaktifkan.`,
+  };
 }
 
 /** Rebuild one user's cached balance from the ledger (the source of truth). */
-export async function reconcileUserBalance(formData: FormData) {
+export async function reconcileUserBalance(formData: FormData): Promise<AdminActionResult> {
   const admin = await requireAdminPerm('finance:write');
-  const userId = String(formData.get('userId') || '');
-  if (!userId) return;
+  const en = (await getServerTranslation()).locale === 'en';
+  const userId = String(formData.get('userId') || '').trim();
+  if (!isUuid(userId)) {
+    return { ok: false, message: en ? 'Invalid user ID.' : 'ID pengguna tidak valid.' };
+  }
+  const [user] = await db
+    .select({ id: s.users.id, email: s.users.email })
+    .from(s.users)
+    .where(eq(s.users.id, userId))
+    .limit(1);
+  if (!user) {
+    return { ok: false, message: en ? 'User not found.' : 'Pengguna tidak ditemukan.' };
+  }
   const before = await getBalance(userId);
   const after = await reconcileBalance(userId);
   await audit(admin.id, 'reconcile', 'balance', userId, { before, after });
   invalidate('admin:alerts');
   revalidatePath('/admin/alerts');
+  return {
+    ok: true,
+    message: formatReconcileMessage({ email: user.email, before, after, en }),
+  };
 }
 
 /** Release every reservation past its expiry, returning the held credits. Same path as the API's sweep. */
-export async function releaseStuckReservations() {
+export async function releaseStuckReservations(): Promise<AdminActionResult> {
   const admin = await requireAdminPerm('finance:write');
+  const en = (await getServerTranslation()).locale === 'en';
   const released = await sweepExpiredReservations();
   await audit(admin.id, 'release_stuck', 'reservation', null, { released });
   invalidate('admin:alerts');
   revalidatePath('/admin/alerts');
+  return {
+    ok: true,
+    message: formatReleaseStuckMessage(released, en),
+  };
 }
 
 /** Changelog entry for the dashboard notification drawer. Links must be site paths or http(s). */
-export async function createAnnouncement(formData: FormData) {
+export async function createAnnouncement(formData: FormData): Promise<AdminActionResult> {
   const admin = await requireAdminPerm('announcements:write');
-  const title = String(formData.get('title') ?? '').trim().slice(0, 200);
-  const body = String(formData.get('body') ?? '').trim().slice(0, 4000);
-  const rawLink = String(formData.get('linkUrl') ?? '').trim();
-  if (!title || !body) return;
-  const linkUrl = /^\/(?!\/)/.test(rawLink) || /^https?:\/\//.test(rawLink) ? rawLink.slice(0, 500) : null;
-  const [row] = await db.insert(s.announcements).values({ title, body, linkUrl, createdBy: admin.id }).returning({ id: s.announcements.id });
-  await audit(admin.id, 'create_announcement', 'announcement', row!.id, { title });
+  const en = (await getServerTranslation()).locale === 'en';
+  const parsed = parseAnnouncementInput(
+    String(formData.get('title') ?? ''),
+    String(formData.get('body') ?? ''),
+    String(formData.get('linkUrl') ?? ''),
+    en,
+  );
+  if (!parsed.ok) return parsed;
+  const [row] = await db
+    .insert(s.announcements)
+    .values({ title: parsed.title, body: parsed.body, linkUrl: parsed.linkUrl, createdBy: admin.id })
+    .returning({ id: s.announcements.id });
+  await audit(admin.id, 'create_announcement', 'announcement', row!.id, { title: parsed.title });
   revalidatePath('/admin/announcements');
   revalidatePath('/dashboard', 'layout');
+  return {
+    ok: true,
+    message: en
+      ? `Announcement "${parsed.title}" published.`
+      : `Pengumuman "${parsed.title}" berhasil diterbitkan.`,
+  };
 }
 
-export async function deleteAnnouncement(formData: FormData) {
+export async function deleteAnnouncement(formData: FormData): Promise<AdminActionResult> {
   const admin = await requireAdminPerm('announcements:write');
-  const id = String(formData.get('id') ?? '');
-  if (!id) return;
-  await db.delete(s.announcements).where(eq(s.announcements.id, id));
-  await audit(admin.id, 'delete_announcement', 'announcement', id);
+  const en = (await getServerTranslation()).locale === 'en';
+  const id = String(formData.get('id') ?? '').trim();
+  if (!isUuid(id)) {
+    return { ok: false, message: en ? 'Invalid announcement ID.' : 'ID pengumuman tidak valid.' };
+  }
+  const [deleted] = await db
+    .delete(s.announcements)
+    .where(eq(s.announcements.id, id))
+    .returning({ id: s.announcements.id, title: s.announcements.title });
+  if (!deleted) {
+    return { ok: false, message: en ? 'Announcement not found.' : 'Pengumuman tidak ditemukan.' };
+  }
+  await audit(admin.id, 'delete_announcement', 'announcement', id, { title: deleted.title });
   revalidatePath('/admin/announcements');
   revalidatePath('/dashboard', 'layout');
+  return {
+    ok: true,
+    message: en
+      ? `Announcement "${deleted.title}" deleted.`
+      : `Pengumuman "${deleted.title}" berhasil dihapus.`,
+  };
 }
 
 // ── Abuse Cases Queue (FIX-P2-06 / T-B5-03 / AI-09 Zero-Prompt Auditing) ──────
@@ -1267,8 +1456,9 @@ const VALID_ABUSE_STATUSES = new Set(['open', 'investigating', 'resolved', 'dism
  * and creates `open` rows in `abuse_cases` for any signal fingerprint that doesn't already
  * have an active (`open` or `investigating`) case.
  */
-export async function syncAbuseCasesFromSignals() {
+export async function syncAbuseCasesFromSignals(): Promise<AdminActionResult> {
   const admin = await requireAdminPerm('security:write');
+  const en = (await getServerTranslation()).locale === 'en';
   const a = await memo('admin:alerts', ALERTS_TTL_MS, () => loadAlerts());
 
   type Candidate = {
@@ -1353,7 +1543,10 @@ export async function syncAbuseCasesFromSignals() {
 
   if (candidates.length === 0) {
     revalidatePath('/admin/abuse');
-    return;
+    return {
+      ok: true,
+      message: formatSyncAbuseMessage({ candidates: 0, inserted: 0, en }),
+    };
   }
 
   const existing = await db
@@ -1392,6 +1585,14 @@ export async function syncAbuseCasesFromSignals() {
 
   revalidatePath('/admin/abuse');
   revalidatePath('/admin/alerts');
+  return {
+    ok: true,
+    message: formatSyncAbuseMessage({
+      candidates: candidates.length,
+      inserted: toInsert.length,
+      en,
+    }),
+  };
 }
 
 export async function createAbuseCase(formData: FormData) {

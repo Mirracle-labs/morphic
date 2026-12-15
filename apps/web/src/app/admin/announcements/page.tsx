@@ -6,6 +6,7 @@ import { createAnnouncement, deleteAnnouncement } from '@/lib/admin-actions';
 import { loadPage, readPage } from '@/lib/page-numbers';
 import { cappedCount } from '@/lib/capped-count';
 import { Pager } from '@/components/Pager';
+import { ActionForm } from '../action-form';
 
 export const dynamic = 'force-dynamic';
 
@@ -43,7 +44,15 @@ export default async function AdminAnnouncements({ searchParams }: { searchParam
         </p>
       </div>
 
-      <form action={createAnnouncement} className="rounded-2xl border border-neutral-200 bg-white p-5 space-y-3">
+      <ActionForm
+        action={createAnnouncement}
+        className="rounded-2xl border border-neutral-200 bg-white p-5 space-y-3"
+        toastPlacement="inline"
+        resetOnSuccess
+        submitLabel={en ? 'Publish' : 'Terbitkan'}
+        pendingLabel={en ? 'Publishing...' : 'Menerbitkan...'}
+        submitClassName="inline-flex items-center gap-1.5 h-10 rounded-lg bg-neutral-950 px-5 text-sm font-semibold text-white hover:bg-neutral-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950 focus-visible:ring-offset-2 cursor-pointer"
+      >
         <label className="block text-sm font-medium text-neutral-900">
           {en ? 'Title' : 'Judul'}
           <input name="title" required maxLength={200} className={`mt-1 ${input}`} />
@@ -56,10 +65,7 @@ export default async function AdminAnnouncements({ searchParams }: { searchParam
           {en ? 'Link (optional, /path or https://…)' : 'Link (opsional, /path atau https://…)'}
           <input name="linkUrl" maxLength={500} placeholder="/models" className={`mt-1 ${input}`} />
         </label>
-        <button type="submit" className="h-10 rounded-lg bg-neutral-950 px-5 text-sm font-semibold text-white hover:bg-neutral-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950 focus-visible:ring-offset-2 cursor-pointer">
-          {en ? 'Publish' : 'Terbitkan'}
-        </button>
-      </form>
+      </ActionForm>
 
       <section className="rounded-2xl border border-neutral-200 bg-white divide-y divide-neutral-100">
         {rows.length === 0 ? (
@@ -73,12 +79,21 @@ export default async function AdminAnnouncements({ searchParams }: { searchParam
                 <p className="mt-1 whitespace-pre-line text-sm text-neutral-800">{a.body}</p>
                 {a.linkUrl && <p className="mt-1 font-mono text-xs text-neutral-700">{a.linkUrl}</p>}
               </div>
-              <form action={deleteAnnouncement}>
+              <ActionForm
+                action={deleteAnnouncement}
+                submitLabel={en ? 'Delete' : 'Hapus'}
+                submitClassName="inline-flex items-center gap-1.5 h-9 rounded-lg border border-neutral-300 px-3 text-sm text-red-700 hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950 cursor-pointer"
+                confirm={{
+                  title: en ? 'Delete announcement' : 'Hapus pengumuman',
+                  description: en
+                    ? `Delete "${a.title}" permanently? It will disappear from all users' Changelog notification drawers.`
+                    : `Hapus "${a.title}" secara permanen? Pengumuman ini akan hilang dari notifikasi Changelog semua pengguna.`,
+                  confirmLabel: en ? 'Delete' : 'Hapus',
+                  tone: 'danger',
+                }}
+              >
                 <input type="hidden" name="id" value={a.id} />
-                <button type="submit" className="h-9 rounded-lg border border-neutral-300 px-3 text-sm text-red-700 hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950 cursor-pointer">
-                  {en ? 'Delete' : 'Hapus'}
-                </button>
-              </form>
+              </ActionForm>
             </article>
           ))
         )}
