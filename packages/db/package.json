@@ -11,7 +11,9 @@
     "./billing": "./src/billing.ts",
     "./catalog-delete": "./src/catalog-delete.ts",
     "./parity": "./src/parity.ts",
-    "./sync": "./src/sync.ts"
+    "./sync": "./src/sync.ts",
+    "./pool-report": "./src/pool-report.ts",
+    "./pool-report-db": "./src/pool-report-db.ts"
   },
   "scripts": {
     "generate": "drizzle-kit generate",
@@ -21,6 +23,7 @@
     "make-admin": "tsx src/make-admin.ts",
     "e2e": "tsx src/e2e.ts",
     "parity": "tsx src/cli-parity.ts",
+    "pool-report": "tsx src/cli-pool-report.ts",
     "sync-fallback": "tsx src/cli-sync.ts",
     "sync-to-primary": "tsx src/cli-sync-to-primary.ts",
     "mirror-bootstrap": "tsx src/cli-mirror-bootstrap.ts",

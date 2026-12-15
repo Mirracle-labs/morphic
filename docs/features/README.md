@@ -6,6 +6,7 @@ One document per backend feature, in `apps/api` or `packages/db`. Read it before
 |---|---|
 | Redeem codes | [redeem.md](redeem.md) |
 | Catalog model and provider deletion | [catalog-delete.md](catalog-delete.md) |
+| Model pools (Phase 2 alias routing) | [pools.md](pools.md) |
 
 ## Writing a feature document
 

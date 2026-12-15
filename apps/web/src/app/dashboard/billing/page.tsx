@@ -1,4 +1,4 @@
-import { and, eq, isNotNull } from 'drizzle-orm';
+import { and, asc, eq, isNotNull } from 'drizzle-orm';
 import { db, schema as s } from '@morphic/db';
 import { getActivePassesPageAction, getLedgerPageAction, getOwnBalance, getPaymentsPageAction, requireUser } from '@/lib/actions';
 import { readyModelIds } from '@morphic/shared/model-readiness';
@@ -6,8 +6,9 @@ import { BillingView } from './billing-view';
 import { hasStoredCredentials, loadPublicModels } from '@/lib/models-data';
 import { loadActivePackages } from '@/lib/public-packages';
 import { memo } from '@/lib/memo';
-import { MODEL_TIERS } from '@morphic/shared/credits';
+import { getIdrPerUsd, IDR_PER_USD } from '@/lib/money';
 import { LIVE_TTL_MS } from '@/lib/refresh';
+import type { PoolCard } from '@/components/TierCards';
 
 const EMPTY_PAGE = { items: [], page: 1, lastPage: 1, total: 0, capped: false, hasNext: false };
 
@@ -46,15 +47,31 @@ const loadShowcase = () => memo('dashboard:model-showcase', LIVE_TTL_MS, async (
   return picks.map((m) => ({ id: m.publicModelId, name: m.name, out: m.out }));
 });
 
-/** Active models per tier, for the tier cards. */
-const loadTiers = async () => {
-  const rows = await db
-    .select({ publicModelId: s.models.publicModelId, name: s.models.displayName, tier: s.models.tier })
-    .from(s.models)
-    .where(and(eq(s.models.status, 'active'), isNotNull(s.models.tier)));
-  return MODEL_TIERS.map((tier) => ({
-    tier,
-    models: rows.filter((r) => r.tier === tier).map((r) => ({ id: r.publicModelId, name: r.name })),
+/** Active model pools in sort order with their active member model names, for the pool cards. */
+const loadPools = async (): Promise<PoolCard[]> => {
+  const [pools, members] = await Promise.all([
+    db
+      .select({
+        id: s.modelPools.id,
+        slug: s.modelPools.slug,
+        displayName: s.modelPools.displayName,
+        description: s.modelPools.description,
+          descriptionId: s.modelPools.descriptionId,
+        inputCreditsPer1m: s.modelPools.inputCreditsPer1m,
+        outputCreditsPer1m: s.modelPools.outputCreditsPer1m,
+        cachedInputCreditsPer1m: s.modelPools.cachedInputCreditsPer1m,
+      })
+      .from(s.modelPools)
+      .where(eq(s.modelPools.status, 'active'))
+      .orderBy(asc(s.modelPools.sortOrder), asc(s.modelPools.slug)),
+    db
+      .select({ poolId: s.models.poolId, name: s.models.displayName })
+      .from(s.models)
+      .where(and(eq(s.models.status, 'active'), isNotNull(s.models.poolId))),
+  ]);
+  return pools.map((pool) => ({
+    ...pool,
+    models: members.filter((member) => member.poolId === pool.id).map((member) => member.name),
   }));
 };
 
@@ -76,7 +93,7 @@ export default async function BillingPage(props: {
   // matching endpoints run exactly these queries against the same rows, so each one cost an
   // HTTPS round trip to another region for data this process can already reach. The gateway
   // still owns every write (minting keys, redeeming codes, creating payments).
-  const [balance, packages, entitlements, payments, ledger, showcase, sampleModelId, tiers] = await Promise.all([
+  const [balance, packages, entitlements, payments, ledger, showcase, sampleModelId, pools, idrPerUsd] = await Promise.all([
     getOwnBalance().then((b) => b.credits).catch((err) => {
       console.warn('[BillingPage] Balance read failed:', err);
       return 0;
@@ -104,9 +121,13 @@ export default async function BillingPage(props: {
     loadPublicModels()
       .then((l) => l.models[0]?.id ?? null)
       .catch(() => null),
-    loadTiers().catch((err) => {
-      console.warn('[BillingPage] Tier read failed:', err);
+    loadPools().catch((err) => {
+      console.warn('[BillingPage] Pool read failed:', err);
       return [];
+    }),
+    getIdrPerUsd().catch((err) => {
+      console.warn('[BillingPage] IDR/USD rate read failed:', err);
+      return IDR_PER_USD;
     }),
   ]);
 
@@ -118,10 +139,11 @@ export default async function BillingPage(props: {
       payments={payments}
       ledger={ledger}
       showcase={showcase}
-      tiers={tiers}
+      pools={pools}
       sampleModelId={sampleModelId}
       initialTab={initialTab}
       initialPackageId={initialPackageId}
+      idrPerUsd={idrPerUsd}
     />
   );
 }

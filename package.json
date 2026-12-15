@@ -23,6 +23,7 @@
     "db:studio": "pnpm --filter @morphic/db studio",
     "db:e2e": "pnpm --filter @morphic/db e2e",
     "db:parity": "pnpm --filter @morphic/db parity",
+    "db:pool-report": "pnpm --filter @morphic/db pool-report",
     "db:sync-fallback": "pnpm --filter @morphic/db sync-fallback",
     "db:mirror-bootstrap": "pnpm --filter @morphic/db mirror-bootstrap",
     "db:mirror-verify": "pnpm --filter @morphic/db mirror-verify",

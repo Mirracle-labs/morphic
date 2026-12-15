@@ -67,7 +67,13 @@ export interface ChatRequest {
   response_format?: Json;
   user?: string;
 }
-export interface ChatUsage { prompt_tokens: number; completion_tokens: number; total_tokens: number }
+export interface ChatUsage {
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  prompt_tokens_details?: { cached_tokens?: unknown } | null;
+  charge_credits?: number;
+}
 export interface ChatCompletion {
   id: string;
   created: number;
@@ -115,6 +121,7 @@ export interface ResponsesUsage {
   output_tokens: number;
   output_tokens_details: { reasoning_tokens: number };
   total_tokens: number;
+  charge_credits?: number;
 }
 export interface ResponsesObject {
   id: string;

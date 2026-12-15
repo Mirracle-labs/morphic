@@ -21,6 +21,14 @@ const MODELS: { publicModelId: string; providerModelId: string; displayName: str
 ];
 const MAX_OUTPUT = 16_384;
 
+const poolRows = await db.select({ id: s.modelPools.id, slug: s.modelPools.slug }).from(s.modelPools);
+const poolIdBySlug = new Map(poolRows.map((pool) => [pool.slug, pool.id]));
+function poolIdForTier(tier: ModelTier): string {
+  const poolId = poolIdBySlug.get(tier);
+  if (!poolId) throw new Error(`model_pools row for slug "${tier}" not found; run migrations first`);
+  return poolId;
+}
+
 let [provider] = await db.select({ id: s.providers.id }).from(s.providers).where(eq(s.providers.name, NAME)).limit(1);
 if (provider) log(`provider ${NAME}: exists`);
 else {
@@ -34,6 +42,7 @@ for (const m of MODELS) {
     log(`model ${m.publicModelId}: exists`);
     continue;
   }
+  const poolId = poolIdForTier(m.tier);
   log(`model ${m.publicModelId}: create, tier ${m.tier}`);
   if (!apply) continue;
   const { vision, tier, ...model } = m;
@@ -45,6 +54,7 @@ for (const m of MODELS) {
       capabilities: ['chat', 'reasoning', 'coding', 'tool-calling', ...(vision ? ['vision', 'multimodal'] : [])],
       ...tierCreditsPer1m(tier),
       tier,
+      poolId,
       status: 'active',
     })
     .returning({ id: s.models.id });

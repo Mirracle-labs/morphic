@@ -72,6 +72,10 @@ export type AnthropicCountTokensRequest = z.infer<typeof anthropicCountTokensReq
 export interface AnthropicUsage {
   input_tokens: number;
   output_tokens: number;
+  /** Input tokens served from provider cache (reported when > 0). */
+  cache_read_input_tokens?: number;
+  /** Credits charged for this request (0 for unlimited passes/errors), equal to usage_records.credits_consumed. */
+  charge_credits?: number;
 }
 
 export interface AnthropicTextBlock {

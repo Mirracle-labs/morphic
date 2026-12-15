@@ -46,6 +46,8 @@ export interface RecentRequestItem {
  */
 interface DeveloperGatewayProps {
   userBalance?: number;
+  /** Checkout FX rate loaded server-side from app_settings.idr_per_usd. */
+  idrPerUsd: number;
   /** Tokens left on active any-model token packs (entitlements), spent before the wallet. */
   packTokens?: number;
   balanceUpdatedAt?: string | null;
@@ -63,6 +65,7 @@ interface DeveloperGatewayProps {
 
 export default function DeveloperGateway({
   userBalance = 0,
+  idrPerUsd,
   packTokens = 0,
   balanceUpdatedAt,
   recentRequests: initialRecentRequests = [],
@@ -197,7 +200,7 @@ export default function DeveloperGateway({
             </div>
             <div className="mt-auto pt-6">
               <div suppressHydrationWarning className="text-3xl font-mono font-bold text-neutral-950 tabular-nums">
-                {fmtBalance(balance, !isId)}
+                {fmtBalance(balance, !isId, idrPerUsd)}
               </div>
               {packTokens > 0 && (
                 <div suppressHydrationWarning className="mt-1 font-mono text-sm font-semibold text-neutral-950">

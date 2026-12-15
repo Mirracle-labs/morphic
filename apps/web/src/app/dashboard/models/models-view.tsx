@@ -10,10 +10,9 @@ import { fmtIdrPer1m, fmtMultiplier } from '@/lib/billing-format';
 import { Search, Terminal, Copy, Check } from 'lucide-react';
 import Link from 'next/link';
 import { ModelProviderLogo } from '@/components/ProviderLogos';
-import { TierCards } from '@/components/TierCards';
-import { MODEL_TIERS, type ModelTier } from '@morphic/shared/credits';
+import { TierCards, type PoolCard } from '@/components/TierCards';
 
-export function ModelsView({ initialModels }: { initialModels: any[] }) {
+export function ModelsView({ initialModels, pools }: { initialModels: any[]; pools: PoolCard[] }) {
   const { t, locale } = useTranslation();
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
@@ -52,6 +51,11 @@ export function ModelsView({ initialModels }: { initialModels: any[] }) {
     });
   }, [initialModels]);
 
+  const poolIdByFilter = useMemo(
+    () => new Map(pools.map((pool) => [`pool:${pool.slug}`, pool.id])),
+    [pools],
+  );
+
   // Filter tabs come from the capability tags the catalog actually has, so no tab can be empty by design.
   const capTabs = useMemo(() => {
     const labels: Record<string, { en: string; id: string }> = {
@@ -74,17 +78,17 @@ export function ModelsView({ initialModels }: { initialModels: any[] }) {
             { id: 'unready', label: `Unready (${indexedModels.length - readyCount})` },
           ]
         : []),
-      // Tier tabs only for tiers that have a model, so no tab is empty.
-      ...MODEL_TIERS.filter((tier) => indexedModels.some((m) => m.tier === tier)).map((tier) => ({
-        id: `tier:${tier}`,
-        label: tier.charAt(0).toUpperCase() + tier.slice(1),
-      })),
+      // Pool tabs only for pools that have a model, so no tab is empty.
+      ...pools
+        .filter((pool) => indexedModels.some((m) => m.poolId === pool.id))
+        .map((pool) => ({ id: `pool:${pool.slug}`, label: pool.displayName })),
       ...[...caps].sort().map((c) => ({ id: c, label: labels[c]?.[locale === 'en' ? 'en' : 'id'] ?? c })),
     ];
-  }, [indexedModels, locale, t.dashboard.filterAllCap]);
+  }, [indexedModels, locale, pools, t.dashboard.filterAllCap]);
 
   const filtered = useMemo(() => {
     const q = deferredSearch.trim().toLowerCase();
+    const targetPoolId = poolIdByFilter.get(selectedCap);
     return indexedModels.filter((m) => {
       const matchSearch = !q || m._haystack.includes(q);
 
@@ -92,19 +96,14 @@ export function ModelsView({ initialModels }: { initialModels: any[] }) {
         selectedCap === 'All' ||
         (selectedCap === 'ready' && m.ready !== false) ||
         (selectedCap === 'unready' && m.ready === false) ||
-        selectedCap === `tier:${m.tier}` ||
+        (targetPoolId !== undefined && m.poolId === targetPoolId) ||
         m._lowerCaps.includes(selectedCap);
 
       return matchSearch && matchCap;
     });
-  }, [indexedModels, deferredSearch, selectedCap]);
+  }, [indexedModels, deferredSearch, poolIdByFilter, selectedCap]);
 
   const en = locale === 'en';
-  const tierModels = useMemo(() => {
-    const out: Partial<Record<ModelTier, string[]>> = {};
-    for (const tier of MODEL_TIERS) out[tier] = initialModels.filter((m) => m.tier === tier && m.ready !== false).map((m) => m.displayName);
-    return out;
-  }, [initialModels]);
 
   const activeModel =
     filtered.find((m: any) => m.publicModelId === selectedModelId) ||
@@ -150,16 +149,16 @@ export function ModelsView({ initialModels }: { initialModels: any[] }) {
         </div>
       </div>
 
-      <section aria-labelledby="tiers-title" className="space-y-3">
+      <section aria-labelledby="pools-title" className="space-y-3">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
           <div>
-            <h2 id="tiers-title" suppressHydrationWarning className="text-base font-semibold text-neutral-950">
-              {en ? 'Model tiers' : 'Kasta model'}
+            <h2 id="pools-title" suppressHydrationWarning className="text-base font-semibold text-neutral-950">
+              {en ? 'Model pools' : 'Pool model'}
             </h2>
             <p suppressHydrationWarning className="text-xs text-neutral-600 max-w-2xl">
               {en
-                ? 'Every call is paid from your credit balance at its tier price. Top up once, use any tier.'
-                : 'Setiap panggilan dibayar dari saldo kredit sesuai harga kastanya. Isi saldo sekali, pakai kasta mana saja.'}
+                ? 'Pools group models at one credits per 1M price. Calling a model by its own ID uses that model’s price.'
+                : 'Pool mengelompokkan model dengan satu harga kredit per 1M. Memanggil model lewat ID-nya memakai harga model itu.'}
             </p>
           </div>
           <Link
@@ -169,7 +168,7 @@ export function ModelsView({ initialModels }: { initialModels: any[] }) {
             <span suppressHydrationWarning>{en ? 'Top up credits' : 'Isi saldo kredit'}</span>
           </Link>
         </div>
-        <TierCards en={en} models={tierModels} />
+        <TierCards en={en} pools={pools} />
       </section>
 
       {/* Filter Tabs */}
@@ -225,6 +224,12 @@ export function ModelsView({ initialModels }: { initialModels: any[] }) {
                 <div>
                   <dt className="text-xs text-neutral-600">{locale === 'en' ? 'Input' : 'Masuk'}</dt>
                   <dd className="font-mono font-semibold text-neutral-950">{fmtMultiplier(m.inputCreditsPer1m)}</dd>
+                  {m.cachedInputCreditsPer1m != null &&
+                    m.cachedInputCreditsPer1m !== m.inputCreditsPer1m && (
+                      <dd className="text-[10px] text-neutral-500">
+                        {locale === 'en' ? 'cached' : 'cache'} {fmtMultiplier(m.cachedInputCreditsPer1m)}
+                      </dd>
+                    )}
                 </div>
                 <div>
                   <dt className="text-xs text-neutral-600">{locale === 'en' ? 'Output' : 'Keluar'}</dt>
@@ -370,6 +375,20 @@ export function ModelsView({ initialModels }: { initialModels: any[] }) {
                           <span className="font-semibold text-neutral-900">{fmtMultiplier(m.inputCreditsPer1m)}</span>
                           <span className="text-neutral-400 text-[10px] ml-1">≈ {fmtIdrPer1m(m.inputCreditsPer1m)}</span>
                         </div>
+                        {m.cachedInputCreditsPer1m != null &&
+                          m.cachedInputCreditsPer1m !== m.inputCreditsPer1m && (
+                            <div className="text-neutral-600">
+                              <span className="text-neutral-400 text-[10px]">
+                                {locale === 'en' ? 'Cached in: ' : 'Cache masuk: '}
+                              </span>
+                              <span className="font-semibold text-neutral-900">
+                                {fmtMultiplier(m.cachedInputCreditsPer1m)}
+                              </span>
+                              <span className="text-neutral-400 text-[10px] ml-1">
+                                ≈ {fmtIdrPer1m(m.cachedInputCreditsPer1m)}
+                              </span>
+                            </div>
+                          )}
                         <div className="text-neutral-600">
                           <span className="text-neutral-400 text-[10px]">{locale === 'en' ? 'Output: ' : 'Keluar: '}</span>
                           <span className="font-semibold text-neutral-900">{fmtMultiplier(m.outputCreditsPer1m)}</span>

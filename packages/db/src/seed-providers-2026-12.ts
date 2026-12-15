@@ -46,6 +46,14 @@ function capabilitiesOf(m: Seed): string[] {
 
 const log = (...a: unknown[]) => console.log(apply ? '' : '[dry-run]', ...a);
 
+const poolRows = await db.select({ id: s.modelPools.id, slug: s.modelPools.slug }).from(s.modelPools);
+const poolIdBySlug = new Map(poolRows.map((pool) => [pool.slug, pool.id]));
+function poolIdForTier(tier: ModelTier): string {
+  const poolId = poolIdBySlug.get(tier);
+  if (!poolId) throw new Error(`model_pools row for slug "${tier}" not found; run migrations first`);
+  return poolId;
+}
+
 for (const p of PROVIDERS) {
   let [provider] = await db.select({ id: s.providers.id }).from(s.providers).where(eq(s.providers.name, p.name)).limit(1);
   if (provider) log(`provider ${p.name}: exists`);
@@ -66,6 +74,7 @@ for (const p of PROVIDERS) {
     const [existing] = await db.select({ id: s.models.id }).from(s.models).where(eq(s.models.publicModelId, m.publicModelId)).limit(1);
 
     if (!existing) {
+      const poolId = poolIdForTier(m.tier);
       log(`  model ${m.publicModelId}: create, tier ${m.tier}`);
       if (!apply) continue;
       const [created] = await db
@@ -80,6 +89,7 @@ for (const p of PROVIDERS) {
           capabilities: capabilitiesOf(m),
           ...tierCreditsPer1m(m.tier),
           tier: m.tier,
+          poolId,
           status: 'active',
         })
         .returning({ id: s.models.id });

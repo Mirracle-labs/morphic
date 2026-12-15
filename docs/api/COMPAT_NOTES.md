@@ -501,6 +501,12 @@ Phase 2 adds **14 tests**: 10 in `lib/infra/job-lease.test.ts` (migration shape,
 
 Rollback: set `JOB_LEASE_ENABLED=false` (single node behavior, no migration rollback needed), or revert the Phase 2 commits. Migration `0020` is additive; the table can stay unused.
 
+## 7.6 Cached input rate (Pooling Phase 3)
+
+- **Handled:** OpenAI-compatible `usage.prompt_tokens_details.cached_tokens` (a non-negative integer; invalid/negative/fractional values are treated as 0). It is read on OpenAI chat stream/non-stream, `/v1/responses` (reported as `input_tokens_details.cached_tokens`), and Anthropic Messages stream/non-stream. Settlement clamps cached tokens to `0..promptTokens`, stores `usage_records.cached_tokens`, bills uncached prompt tokens at the input rate and cached tokens at the cached rate (null/equal cached rate uses one ceiling over the whole prompt as before), and prices upstream cost with the cached provider cost. Anthropic wire usage reports `input_tokens = max(0, prompt − cached)` and `cache_read_input_tokens = cached` when non-zero; streaming adds `cache_read_input_tokens` on the final `message_delta` because `message_start` is emitted before upstream usage arrives.
+- **Not handled:** any provider-specific cache-hit or cache-write usage field other than `prompt_tokens_details.cached_tokens` is not read or guessed. The recorded ZenMux/DeepSeek probes in this file saw no other cache field (only `usage.completion_tokens_details.reasoning_tokens`); if a provider is later observed to report a cache field, add an explicit translator rather than inferring it.
+- **Cache writes:** Morphic drops Anthropic `cache_control`, so explicit cache writes are not requested. Providers that charge implicit cache-write surcharges are not modelled.
+
 ## 8. Test data hygiene
 
 The API suite writes to the configured test DB and leaves rows behind (users, providers/models, packages, payments, ledger). After each baseline run, test rows are removed and the DB is restored to seed state (1 user, 3 providers, 3 models, seed packages).

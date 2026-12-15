@@ -163,6 +163,14 @@ export const chatCompletionsRoute = createRoute({
         'X-Morphic-Warning': z.string().optional().openapi({
           description: 'Deprecation notice if using a deprecated model alias',
         }),
+        'X-Morphic-Served-Model': z.string().optional().openapi({
+          description: 'Public model id that served a successful request (member model for a pool request)',
+        }),
+        'X-Morphic-Charge': z.string().optional().openapi({
+          description:
+            'Credits charged on non-stream responses (equal to usage.charge_credits and usage_records.credits_consumed); not sent on streams. Unit: credits.',
+          example: '110',
+        }),
       }),
       content: {
         'application/json': {
@@ -182,7 +190,7 @@ export const chatCompletionsRoute = createRoute({
           schema: ErrorResponseSchema,
         },
       },
-      description: 'Invalid JSON, malformed request body, too many messages, or unsupported capability',
+      description: 'Invalid JSON, malformed request body, too many messages, unsupported capability, or prompt too long for a pool',
     },
     401: {
       content: {
@@ -355,6 +363,11 @@ export const ResponsesResponseSchema = z
           reasoning_tokens: z.number().openapi({ description: 'Reasoning tokens generated' }),
         }),
         total_tokens: z.number().openapi({ description: 'Total tokens processed' }),
+        charge_credits: z.number().int().optional().openapi({
+          description:
+            'Credits charged for this request (equal to usage_records.credits_consumed). 0 for unlimited passes or error/refunded rows. Unit: credits.',
+          example: 110,
+        }),
       })
       .nullable()
       .openapi({ description: 'Token usage breakdown' }),
@@ -421,6 +434,14 @@ export const responsesRoute = createRoute({
         'X-Morphic-Warning': z.string().optional().openapi({
           description: 'Deprecation notice if using a deprecated model alias',
         }),
+        'X-Morphic-Served-Model': z.string().optional().openapi({
+          description: 'Public model id that served a successful request (member model for a pool request)',
+        }),
+        'X-Morphic-Charge': z.string().optional().openapi({
+          description:
+            'Credits charged on non-stream responses (equal to usage.charge_credits and usage_records.credits_consumed); not sent on streams. Unit: credits.',
+          example: '110',
+        }),
       }),
       content: {
         'application/json': {
@@ -440,7 +461,7 @@ export const responsesRoute = createRoute({
           schema: ErrorResponseSchema,
         },
       },
-      description: 'Invalid JSON, malformed request body, or unsupported capability',
+      description: 'Invalid JSON, malformed request body, unsupported capability, or prompt too long for a pool',
     },
     401: {
       content: {

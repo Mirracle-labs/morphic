@@ -10,7 +10,7 @@ import { Download, Loader2, FileText } from 'lucide-react';
 import { TOKEN_PACK_HOURS, multiplier, packagePriceIdr, packagePriceUsdCents } from '@morphic/shared/credits';
 import { fmtBalance, fmtCompact, fmtDuration, fmtListPrice, fmtMultiplier, fmtPrice, fmtTokens, type BillingPackage, type PackageKind } from '@/lib/billing-format';
 import { ModelProviderLogo } from '@/components/ProviderLogos';
-import { TierCards } from '@/components/TierCards';
+import { TierCards, type PoolCard } from '@/components/TierCards';
 import { getActivePassesPageAction, getLedgerExportPageAction, getLedgerPageAction, getPaymentsExportPageAction, getPaymentsPageAction } from '@/lib/actions';
 import { KeysetListPager, NumberedPager, useKeysetPages, useNumberedPages } from '../numbered-pages';
 
@@ -27,13 +27,15 @@ interface BillingViewProps {
   ledger: Awaited<ReturnType<typeof getLedgerPageAction>>;
   /** Real output multipliers of a few popular models, cheap to expensive. */
   showcase: { id: string; name: string; out: number }[];
-  /** Active models per tier; prices come from the shared tier table. */
-  tiers: { tier: string; models: { id: string; name: string }[] }[];
+  /** Active model pools in sort order with their active member model names. */
+  pools: PoolCard[];
   /** An active model from the database, for the setup snippets shown after payment. */
   sampleModelId?: string | null;
   initialTab?: 'packages' | 'payments' | 'ledger';
   /** Package to open the checkout for on arrival, from a pricing card's `?pkg=`. */
   initialPackageId?: string;
+  /** Checkout FX rate loaded server-side from app_settings.idr_per_usd. */
+  idrPerUsd: number;
 }
 
 const EXPORT_BATCH = 500;
@@ -58,10 +60,11 @@ export function BillingView({
   payments: initialPayments,
   ledger: initialLedger,
   showcase,
-  tiers,
+  pools,
   sampleModelId,
   initialTab = 'packages',
   initialPackageId,
+  idrPerUsd,
 }: BillingViewProps) {
   const { t, locale } = useTranslation();
   const [balance, setBalance] = useState(initialBalance);
@@ -177,7 +180,7 @@ export function BillingView({
   const unitPrice = (p: BillingPackage) => {
     const m = p.creditAllowance / 1_000_000;
     const cents = p.priceCents ?? 0;
-    return m ? (usd ? packagePriceUsdCents(cents, p.currency) : packagePriceIdr(cents, p.currency)) / m : Infinity;
+    return m ? (usd ? packagePriceUsdCents(cents, p.currency, idrPerUsd) : packagePriceIdr(cents, p.currency, idrPerUsd)) / m : Infinity;
   };
 
   const fmtWhen = (d: string | Date) =>
@@ -236,7 +239,7 @@ export function BillingView({
                 {en ? 'Balance' : 'Saldo'}
               </h2>
               <p suppressHydrationWarning className="mt-2 font-heading text-4xl font-bold tracking-tight tabular-nums sm:text-5xl">
-                {fmtBalance(balance, en)}
+                {fmtBalance(balance, en, idrPerUsd)}
               </p>
             </div>
             {balancePkgs.length > 0 && (
@@ -246,13 +249,13 @@ export function BillingView({
                     key={p.id}
                     id={`buy-pkg-${p.id}`}
                     type="button"
-                    aria-label={en ? `Top up ${fmtPrice(p, usd)}` : `Isi saldo ${fmtPrice(p, usd)}`}
+                    aria-label={en ? `Top up ${fmtPrice(p, usd, idrPerUsd)}` : `Isi saldo ${fmtPrice(p, usd, idrPerUsd)}`}
                     onClick={() => buy(p)}
                     className="inline-flex min-h-8 items-center rounded-full bg-white/10 px-3.5 text-[13px] font-semibold tabular-nums text-white transition-colors hover:bg-white hover:text-neutral-950 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-neutral-950"
                   >
                     <span suppressHydrationWarning>
-                      + {fmtListPrice(p, usd) && <s className="mr-1 font-normal text-neutral-400">{fmtListPrice(p, usd)}</s>}
-                      {fmtPrice(p, usd)}
+                      + {fmtListPrice(p, usd, idrPerUsd) && <s className="mr-1 font-normal text-neutral-400">{fmtListPrice(p, usd, idrPerUsd)}</s>}
+                      {fmtPrice(p, usd, idrPerUsd)}
                     </span>
                   </button>
                 ))}
@@ -260,17 +263,17 @@ export function BillingView({
             )}
           </section>
 
-          {tiers.length > 0 && (
-            <section aria-labelledby="tiers-title" className="space-y-3">
+          {pools.length > 0 && (
+            <section aria-labelledby="pools-title" className="space-y-3">
               <div>
-                <h2 id="tiers-title" suppressHydrationWarning className="text-base font-semibold text-neutral-950">
-                  {en ? 'Model tiers' : 'Kasta model'}
+                <h2 id="pools-title" suppressHydrationWarning className="text-base font-semibold text-neutral-950">
+                  {en ? 'Model pools' : 'Pool model'}
                 </h2>
                 <p suppressHydrationWarning className="text-xs text-neutral-600">
-                  {en ? 'Usage is paid from your credit balance. Every model in a tier costs the same credits per 1M tokens.' : 'Pemakaian dibayar dari saldo kredit. Semua model di satu kasta memakai kredit yang sama per 1 juta token.'}
+                  {en ? 'Usage is paid from your credit balance. Every model in a pool costs the same credits per 1M tokens.' : 'Pemakaian dibayar dari saldo kredit. Semua model di dalam pool memakai kredit yang sama per 1 juta token.'}
                 </p>
               </div>
-              <TierCards en={en} models={Object.fromEntries(tiers.map((t) => [t.tier, t.models.map((m) => m.name)]))} />
+              <TierCards en={en} pools={pools} />
             </section>
           )}
 
@@ -302,8 +305,8 @@ export function BillingView({
                       </p>
                       <div className="mt-6 flex items-center justify-between gap-3">
                         <span suppressHydrationWarning className="flex items-baseline gap-2 tabular-nums">
-                          {fmtListPrice(p, usd) && <s className="text-sm text-neutral-500">{fmtListPrice(p, usd)}</s>}
-                          <span className="font-heading text-lg font-bold text-neutral-950">{fmtPrice(p, usd)}</span>
+                          {fmtListPrice(p, usd, idrPerUsd) && <s className="text-sm text-neutral-500">{fmtListPrice(p, usd, idrPerUsd)}</s>}
+                          <span className="font-heading text-lg font-bold text-neutral-950">{fmtPrice(p, usd, idrPerUsd)}</span>
                         </span>
                         <button
                           id={`buy-pkg-${p.id}`}
@@ -339,7 +342,7 @@ export function BillingView({
                         {fmtDuration(p.durationHours ?? 24, en)} · {fmtCompact(p.creditAllowance, en)} {en ? 'tokens/day' : 'token/hari'}
                       </p>
                     </div>
-                    <span suppressHydrationWarning className="hidden font-heading text-lg font-bold tabular-nums text-neutral-950 sm:block">{fmtPrice(p, usd)}</span>
+                    <span suppressHydrationWarning className="hidden font-heading text-lg font-bold tabular-nums text-neutral-950 sm:block">{fmtPrice(p, usd, idrPerUsd)}</span>
                     <button
                       id={`buy-pkg-${p.id}`}
                       type="button"
@@ -347,7 +350,7 @@ export function BillingView({
                       onClick={() => buy(p)}
                       className={cn('inline-flex min-h-8 shrink-0 items-center rounded-full bg-neutral-950 px-3.5 text-[13px] font-semibold text-white transition-colors hover:bg-neutral-800 cursor-pointer', focusRing)}
                     >
-                      <span suppressHydrationWarning className="sm:hidden">{fmtPrice(p, usd)}</span>
+                      <span suppressHydrationWarning className="sm:hidden">{fmtPrice(p, usd, idrPerUsd)}</span>
                       <span suppressHydrationWarning className="hidden sm:inline">{en ? 'Buy' : 'Beli'}</span>
                     </button>
                   </article>
@@ -690,6 +693,7 @@ export function BillingView({
           existingPayment={resumePayment}
           provider={usd ? 'paypal' : 'duitku'}
           sampleModelId={sampleModelId}
+          idrPerUsd={idrPerUsd}
           onClose={() => {
             setSelectedPkg(null);
             setResumePayment(null);

@@ -1,0 +1,4 @@
+ALTER TABLE "model_pools" ADD COLUMN "description_id" text;--> statement-breakpoint
+UPDATE "model_pools" SET "description_id" = 'Model cepat dan hemat untuk chat, ekstraksi, dan pekerjaan volume besar.' WHERE "id" = 'b0a0c809-bd7f-4fd4-ac23-ef2fc8a5bff2' AND "description_id" IS NULL;--> statement-breakpoint
+UPDATE "model_pools" SET "description_id" = 'Model penalaran untuk kode, matematika, dan tugas bertahap.' WHERE "id" = '1a065f44-d1b0-4238-a4c0-3556310ec1d9' AND "description_id" IS NULL;--> statement-breakpoint
+UPDATE "model_pools" SET "description_id" = 'Model paling mampu, termasuk varian uncensored.' WHERE "id" = '20a42ac4-898d-43c4-b4a9-cbd4c2dbd408' AND "description_id" IS NULL;

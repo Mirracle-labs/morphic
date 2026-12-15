@@ -3,13 +3,28 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { streamSSE } from 'hono/streaming';
 import { chatCompletionRequestSchema } from '@morphic/shared/types';
 import { estimatePromptTokens } from '@morphic/shared/credits';
-import { finalizeLater, startCompletion, retryAfterSeconds, type CompletionRefusal } from '../domain/completion';
-import { routableModelIds, UpstreamIdleTimeoutError } from '../domain/router';
+import { normalizeModelId } from '@morphic/shared/models';
+import {
+  estimateBodyTokensForReservation,
+  finalizeLater,
+  startCompletion,
+  retryAfterSeconds,
+  type CompletionRefusal,
+} from '../domain/completion';
+import {
+  findSnapshotModelPricing,
+  resolveActivePoolId,
+  routableModelIds,
+  routablePools,
+  UpstreamIdleTimeoutError,
+} from '../domain/router';
 import { idleTimeoutMessage, warnStreamBroke, type StreamBreakReason } from '../domain/stream-break';
 import { clientErrorMessage, TEMPORARILY_UNAVAILABLE } from '../domain/client-messages';
 import { logRequest } from '../middleware/logger';
 import { appFromRequest } from '../lib/app-attribution';
 import { normalizeRequest } from '../domain/normalize';
+import { readCachedTokensFromUsage } from '../domain/openai-usage';
+import { buildPoolStickyKey, stickyTextsFromOpenAiMessages } from '../domain/pool-state';
 import { detectOpenAiCapabilities } from '../domain/provider-capabilities';
 import { createOpenAiStreamFinalizer, heartbeatMs, startHeartbeat } from '../domain/stream-finalize';
 import { createSseSanitizer } from '../lib/sse-sanitize';
@@ -51,9 +66,14 @@ export interface ClaudeAliasModelEntry {
   capabilities: string[];
   status: 'active';
   replacement_model_alias: string | null;
+  type: 'model';
+  /** Present only when ANTHROPIC_DEFAULT_MODEL resolves to a model in the snapshot. */
+  pricing?: { input_credits_per_1m: number; output_credits_per_1m: number };
 }
 
-export function claudeAliasEntry(): ClaudeAliasModelEntry {
+export function claudeAliasEntry(
+  pricing?: { input_credits_per_1m: number; output_credits_per_1m: number },
+): ClaudeAliasModelEntry {
   return {
     id: CLAUDE_ALIAS_ID,
     object: 'model',
@@ -64,7 +84,22 @@ export function claudeAliasEntry(): ClaudeAliasModelEntry {
     capabilities: ['tools', 'vision', 'reasoning'],
     status: 'active',
     replacement_model_alias: anthropicDefaultModel() ?? null,
+    type: 'model',
+    ...(pricing ? { pricing } : {}),
   };
+}
+
+async function claudeAliasEntryFromSnapshot(): Promise<ClaudeAliasModelEntry> {
+  const configured = anthropicDefaultModel();
+  const resolved = configured ? await findSnapshotModelPricing(configured) : null;
+  return claudeAliasEntry(
+    resolved
+      ? {
+          input_credits_per_1m: resolved.inputCreditsPer1m,
+          output_credits_per_1m: resolved.outputCreditsPer1m,
+        }
+      : undefined,
+  );
 }
 
 type ModelListEntry = {
@@ -77,6 +112,8 @@ type ModelListEntry = {
   capabilities: string[];
   status: string;
   replacement_model_alias: string | null;
+  type: 'model' | 'pool';
+  pricing?: { input_credits_per_1m: number; output_credits_per_1m: number };
 };
 
 // Clients such as opencode list models on every start. The list is rebuilt when the router snapshot reloads
@@ -93,39 +130,66 @@ export async function handleListModels(c: Context): Promise<Response> {
   if (!modelListCache || modelListCache.snapshotAt !== routable.snapshotAt || Date.now() - modelListCache.at > MODEL_LIST_TTL_MS) {
     const { db, schema: s } = await import('@morphic/db');
     const { inArray } = await import('drizzle-orm');
-    const rows = await db
-      .select({
-        id: s.models.publicModelId,
-        displayName: s.models.displayName,
-        contextLength: s.models.contextLength,
-        capabilities: s.models.capabilities,
-        status: s.models.status,
-        replacementModelAlias: s.models.replacementModelAlias,
-      })
-      .from(s.models)
-      .where(inArray(s.models.status, ['active', 'deprecated']));
+    const [rows, pools] = await Promise.all([
+      db
+        .select({
+          id: s.models.publicModelId,
+          displayName: s.models.displayName,
+          contextLength: s.models.contextLength,
+          capabilities: s.models.capabilities,
+          inputCreditsPer1m: s.models.inputCreditsPer1m,
+          outputCreditsPer1m: s.models.outputCreditsPer1m,
+          status: s.models.status,
+          replacementModelAlias: s.models.replacementModelAlias,
+        })
+        .from(s.models)
+        .where(inArray(s.models.status, ['active', 'deprecated'])),
+      routablePools(),
+    ]);
+    const modelEntries: ModelListEntry[] = rows
+      .filter((m) => routable.ids.has(m.id))
+      .map((m) => ({
+        id: m.id,
+        object: 'model' as const,
+        created: 0,
+        owned_by: 'morphic',
+        display_name: m.displayName,
+        context_length: m.contextLength,
+        capabilities: m.capabilities,
+        status: m.status,
+        replacement_model_alias: m.replacementModelAlias,
+        type: 'model' as const,
+        pricing: {
+          input_credits_per_1m: m.inputCreditsPer1m,
+          output_credits_per_1m: m.outputCreditsPer1m,
+        },
+      }));
+    const poolEntries: ModelListEntry[] = pools.entries.map((pool) => ({
+      id: pool.slug,
+      object: 'model' as const,
+      created: 0,
+      owned_by: 'morphic',
+      display_name: pool.displayName,
+      context_length: pool.contextLength,
+      capabilities: pool.capabilities,
+      status: 'active',
+      replacement_model_alias: null,
+      type: 'pool' as const,
+      pricing: {
+        input_credits_per_1m: pool.inputCreditsPer1m,
+        output_credits_per_1m: pool.outputCreditsPer1m,
+      },
+    }));
     modelListCache = {
       at: Date.now(),
       snapshotAt: routable.snapshotAt,
-      data: rows
-        .filter((m) => routable.ids.has(m.id))
-        .map((m) => ({
-          id: m.id,
-          object: 'model' as const,
-          created: 0,
-          owned_by: 'morphic',
-          display_name: m.displayName,
-          context_length: m.contextLength,
-          capabilities: m.capabilities,
-          status: m.status,
-          replacement_model_alias: m.replacementModelAlias,
-        })),
+      data: [...modelEntries, ...poolEntries],
     };
   }
 
   const data = [...modelListCache.data];
-  // Additive Anthropic alias whenever the edge is enabled.
-  if (anthropicEnabled()) data.unshift(claudeAliasEntry());
+  // Additive Anthropic alias whenever the edge is enabled; priced from its resolved model when present.
+  if (anthropicEnabled()) data.unshift(await claudeAliasEntryFromSnapshot());
 
   return c.json({ object: 'list' as const, data }, 200);
 }
@@ -142,7 +206,7 @@ export async function handleGetModel(c: Context): Promise<Response> {
     );
   }
   if (modelId === CLAUDE_ALIAS_ID && anthropicEnabled()) {
-    return c.json(claudeAliasEntry(), 200);
+    return c.json(await claudeAliasEntryFromSnapshot(), 200);
   }
   const { db, schema: s } = await import('@morphic/db');
   const { eq, and, inArray } = await import('drizzle-orm');
@@ -152,6 +216,8 @@ export async function handleGetModel(c: Context): Promise<Response> {
       displayName: s.models.displayName,
       contextLength: s.models.contextLength,
       capabilities: s.models.capabilities,
+      inputCreditsPer1m: s.models.inputCreditsPer1m,
+      outputCreditsPer1m: s.models.outputCreditsPer1m,
       status: s.models.status,
       replacementModelAlias: s.models.replacementModelAlias,
     })
@@ -165,10 +231,31 @@ export async function handleGetModel(c: Context): Promise<Response> {
     .limit(1);
 
   if (!m) {
-    return c.json(
-      { error: { message: `model '${modelId}' not found`, type: 'invalid_request_error', code: 'model_not_found' } },
-      404,
-    );
+    const pools = await routablePools();
+    const normalized = normalizeModelId(modelId);
+    const pool = pools.entries.find((entry) => normalizeModelId(entry.slug) === normalized);
+    if (!pool) {
+      return c.json(
+        { error: { message: `model '${modelId}' not found`, type: 'invalid_request_error', code: 'model_not_found' } },
+        404,
+      );
+    }
+    return c.json({
+      id: pool.slug,
+      object: 'model' as const,
+      created: 0,
+      owned_by: 'morphic',
+      display_name: pool.displayName,
+      context_length: pool.contextLength,
+      capabilities: pool.capabilities,
+      status: 'active',
+      replacement_model_alias: null,
+      type: 'pool' as const,
+      pricing: {
+        input_credits_per_1m: pool.inputCreditsPer1m,
+        output_credits_per_1m: pool.outputCreditsPer1m,
+      },
+    }, 200);
   }
 
   return c.json({
@@ -181,6 +268,11 @@ export async function handleGetModel(c: Context): Promise<Response> {
     capabilities: m.capabilities,
     status: m.status,
     replacement_model_alias: m.replacementModelAlias,
+    type: 'model' as const,
+    pricing: {
+      input_credits_per_1m: m.inputCreditsPer1m,
+      output_credits_per_1m: m.outputCreditsPer1m,
+    },
   }, 200);
 }
 
@@ -339,12 +431,23 @@ export async function handleChatCompletions(c: Context): Promise<Response> {
     typeof streamOptions === 'object' &&
     streamOptions !== null &&
     (streamOptions as Record<string, unknown>).include_usage === true;
+  const stickyPoolId = await resolveActivePoolId(body.model);
+  const stickyKey = stickyPoolId
+    ? buildPoolStickyKey({
+        poolId: stickyPoolId,
+        apiKeyId: keyId,
+        sessionId: c.req.raw.headers.get('x-session-id'),
+        ...stickyTextsFromOpenAiMessages(body.messages),
+      })
+    : undefined;
   const result = await startCompletion({
     auth: { requestId, userId, apiKeyId: keyId, app: appFromRequest(c.req.raw.headers) },
     publicModelId: body.model,
     body: body as unknown as Record<string, unknown>,
+    promptTokens: estimateBodyTokensForReservation(body as unknown as Record<string, unknown>),
     wantsStream,
     signal: c.req.raw.signal,
+    stickyKey,
     requiredCapabilities: detectOpenAiCapabilities(body as unknown as Record<string, unknown>),
     onPlan: (plan) => {
       if (plan.deprecationWarning) c.header('X-Morphic-Warning', plan.deprecationWarning);
@@ -381,6 +484,17 @@ export async function handleChatCompletions(c: Context): Promise<Response> {
               message: result.message,
               type: 'invalid_request_error',
               code: 'unsupported_capability',
+            },
+          },
+          400,
+        );
+      case 'prompt_too_long':
+        return c.json(
+          {
+            error: {
+              message: result.message,
+              type: 'invalid_request_error',
+              code: 'prompt_too_long',
             },
           },
           400,
@@ -439,6 +553,7 @@ export async function handleChatCompletions(c: Context): Promise<Response> {
   }
 
   const upstream = result.upstream;
+  c.header('X-Morphic-Served-Model', result.route.servedPublicModelId);
 
   // 3a. Streaming: sanitize each upstream chunk before forwarding, then settle accurately.
   if (wantsStream && upstream.body) {
@@ -496,19 +611,43 @@ export async function handleChatCompletions(c: Context): Promise<Response> {
         return writeUpstream(finalizer.fail());
       };
       const billing: {
-        usage: { prompt_tokens?: number; completion_tokens?: number } | null;
+        usage: {
+          prompt_tokens?: number;
+          completion_tokens?: number;
+          prompt_tokens_details?: { cached_tokens?: unknown };
+        } | null;
         lastKnownCompletionTokens: number;
         completionText: string;
       } = { usage: null, lastKnownCompletionTokens: 0, completionText: '' };
       let validChunks = 0;
       let errorPayloadSeen = false;
       let reserveRefusal: CompletionRefusal | null = null;
+      let normalEndingPending = false;
+      let heldUsage: { chunk: Record<string, unknown>; usage: Record<string, unknown> } | null = null;
+      const currentHeldUsage = () => heldUsage;
 
       const sanitizer = createSseSanitizer({
         publicModel: body.model,
         clientWantsUsage,
+        deferUsage: clientWantsUsage,
+        onDeferredUsage: (chunk) => {
+          const u = chunk.usage;
+          if (typeof u === 'object' && u !== null && !Array.isArray(u)) {
+            heldUsage = {
+              chunk: structuredClone(chunk),
+              usage: structuredClone(u as Record<string, unknown>),
+            };
+          }
+        },
         onChunk: (chunk) => {
-          const j = chunk as { usage?: { prompt_tokens?: number; completion_tokens?: number }; choices?: { delta?: { content?: unknown } }[] };
+          const j = chunk as {
+            usage?: {
+              prompt_tokens?: number;
+              completion_tokens?: number;
+              prompt_tokens_details?: { cached_tokens?: unknown };
+            };
+            choices?: { delta?: { content?: unknown } }[];
+          };
           if (j.usage) billing.usage = j.usage;
           if (j.usage?.completion_tokens != null) {
             billing.lastKnownCompletionTokens = j.usage.completion_tokens;
@@ -586,9 +725,8 @@ export async function handleChatCompletions(c: Context): Promise<Response> {
             reserveRefusal = await result.reserveRefusal();
             await writeStreamFailure(reserveRefusal);
           } else {
-            // Guarantee a terminator for OpenAI clients.
-            const ending = finalizer.end();
-            if (ending) await writeUpstream(ending);
+            // Hold the terminator until the final usage chunk (with charge) is emitted below.
+            normalEndingPending = true;
           }
         }
       } catch {
@@ -606,6 +744,7 @@ export async function handleChatCompletions(c: Context): Promise<Response> {
       }
 
       const promptT = billing.usage?.prompt_tokens ?? result.promptTokens;
+      const cachedT = readCachedTokensFromUsage(billing.usage);
       // Upstream that ignores stream_options.include_usage: estimate from the text actually streamed.
       const completionT =
         billing.usage?.completion_tokens ??
@@ -655,13 +794,41 @@ export async function handleChatCompletions(c: Context): Promise<Response> {
         });
       }
 
+      if (normalEndingPending) {
+        const deferredUsage = currentHeldUsage();
+        if (status === 'success' && clientWantsUsage && deferredUsage) {
+          const chargeCredits = await result.estimateCharge({
+            promptTokens: promptT,
+            completionTokens: completionT,
+            cachedTokens: cachedT,
+            status: 'success',
+          });
+          const usageChunk = {
+            ...deferredUsage.chunk,
+            choices: [],
+            usage: { ...deferredUsage.usage, charge_credits: chargeCredits },
+          };
+          await writeUpstream(`data: ${JSON.stringify(usageChunk)}\n\n`);
+        }
+        const ending = finalizer.end();
+        if (ending) await writeUpstream(ending);
+        // A client disconnect can land while awaiting reservationP in estimateCharge (speculative streams).
+        if (status === 'success' && (clientGone || c.req.raw.signal.aborted || stream.aborted)) {
+          clientGone = true;
+          status = 'partial';
+          streamErrorType = 'client_disconnected';
+        }
+      }
+
       finalizeLater(result.finalize({
         promptTokens: promptT,
+        cachedTokens: cachedT,
         completionTokens: completionT,
         latencyMs: Date.now() - startedAt,
         status,
         errorType: streamErrorType,
         streamed: true,
+        recordUpstreamCost: status === 'error' && completionT > 0,
       }));
     });
   }
@@ -685,11 +852,35 @@ export async function handleChatCompletions(c: Context): Promise<Response> {
     );
   }
 
-  const usage = (sanitized.json as { usage?: { prompt_tokens?: number; completion_tokens?: number } }).usage;
-  const promptT = usage?.prompt_tokens ?? result.promptTokens;
-  const completionT = usage?.completion_tokens ?? 0;
+  const rawUsage = (sanitized.json as {
+    usage?: {
+      prompt_tokens?: number;
+      completion_tokens?: number;
+      prompt_tokens_details?: { cached_tokens?: unknown };
+    } | null;
+  }).usage;
+  const promptT = rawUsage?.prompt_tokens ?? result.promptTokens;
+  const completionT = rawUsage?.completion_tokens ?? 0;
+  const cachedT = readCachedTokensFromUsage(rawUsage);
+  const chargeCredits = await result.estimateCharge({
+    promptTokens: promptT,
+    completionTokens: completionT,
+    cachedTokens: cachedT,
+    status: 'success',
+  });
+  if (rawUsage && typeof rawUsage === 'object' && !Array.isArray(rawUsage)) {
+    (rawUsage as Record<string, unknown>).charge_credits = chargeCredits;
+  } else {
+    sanitized.json.usage = {
+      prompt_tokens: promptT,
+      completion_tokens: completionT,
+      total_tokens: promptT + completionT,
+      charge_credits: chargeCredits,
+    };
+  }
   finalizeLater(result.finalize({
     promptTokens: promptT,
+    cachedTokens: cachedT,
     completionTokens: completionT,
     latencyMs: Date.now() - startedAt,
     status: 'success',
@@ -697,12 +888,12 @@ export async function handleChatCompletions(c: Context): Promise<Response> {
   }));
 
   // Added after the usage above was read, so the notice is never billed.
-  let responseBody = sanitized.body;
   const answer = (sanitized.json as { choices?: { message?: { content?: unknown } }[] }).choices?.[0]?.message;
   if (result.notice && answer && (typeof answer.content === 'string' || answer.content == null)) {
     answer.content = answer.content ? `${result.notice}\n\n${answer.content}` : result.notice;
-    responseBody = JSON.stringify(sanitized.json);
   }
+  const responseBody = JSON.stringify(sanitized.json);
+  c.header('X-Morphic-Charge', String(chargeCredits));
 
   return c.body(responseBody, upstream.status as ContentfulStatusCode, { 'content-type': 'application/json' });
 }

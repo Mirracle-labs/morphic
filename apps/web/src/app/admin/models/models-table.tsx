@@ -10,9 +10,8 @@ import {
 import type { ModelDeletePreview } from '@morphic/db/catalog-delete';
 import { useTranslation } from '@/lib/i18n';
 import { indexText, useTableSearch } from '@/lib/table-search';
-import { MODEL_TIERS } from '@morphic/shared/credits';
 import { AlertTriangle, Check, Edit3, Loader2, Power, Search, Trash2, X } from 'lucide-react';
-import { Field, ToastBanner } from './models-forms';
+import { Field, ToastBanner, poolOptionLabel, type ModelPoolOption } from './models-forms';
 
 interface Provider { id: string; name: string; }
 interface ModelRow {
@@ -25,10 +24,15 @@ interface ModelRow {
   capabilities: string[];
   inputCreditsPer1m: number;
   outputCreditsPer1m: number;
+  cachedInputCreditsPer1m: number | null;
   providerCostInputPer1m: number | null;
   providerCostOutputPer1m: number | null;
+  providerCostCachedInputPer1m: number | null;
   status: string;
-  tier: string | null;
+  poolId: string | null;
+  poolWeight: number;
+  poolMaxShareBps: number | null;
+  imageTokenAllowance: number | null;
   /** Some provider on its route has a key (see lib/model-readiness) */
   ready: boolean;
   providerName: string;
@@ -36,13 +40,15 @@ interface ModelRow {
 }
 
 /** Inline edit row that replaces the table row when editing */
-function EditRow({ model, providers, onSaved, onCancel }: {
+function EditRow({ model, providers, pools, onSaved, onCancel }: {
   model: ModelRow;
   providers: Provider[];
+  pools: ModelPoolOption[];
   onSaved: (message: string) => void;
   onCancel: () => void;
 }) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
+  const en = locale === 'en';
   const [isPending, startTransition] = useTransition();
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -136,7 +142,7 @@ function EditRow({ model, providers, onSaved, onCancel }: {
             />
           </Field>
 
-          <Field label="Description" tip="Short description shown on model cards." span="col-span-2">
+          <Field label="Description" tip="Short description shown on model cards." span="sm:col-span-2">
             <input
               name="description"
               aria-label="Description"
@@ -145,7 +151,7 @@ function EditRow({ model, providers, onSaved, onCancel }: {
             />
           </Field>
 
-          <Field label="Capabilities" tip="Comma-separated: coding, reasoning, chat, multimodal, vision. Images are sent only to models marked vision or multimodal." span="col-span-2">
+          <Field label="Capabilities" tip="Comma-separated: coding, reasoning, chat, multimodal, vision. Images are sent only to models marked vision or multimodal." span="sm:col-span-2">
             <input
               name="capabilities"
               aria-label="Capabilities"
@@ -167,21 +173,93 @@ function EditRow({ model, providers, onSaved, onCancel }: {
             />
           </Field>
 
-          <Field label="Tier" tip="frontier, thinking, or flash: bills at the tier's fixed price and ignores the credit fields below. Empty = priced per model.">
+          <Field
+            label={en ? 'Pool' : 'Pool'}
+            tip={
+              en
+                ? 'Model pool this model belongs to. Calls by its own ID still use the model price below.'
+                : 'Pool model tempat model ini bergabung. Panggilan lewat ID model tetap memakai harga model di bawah.'
+            }
+          >
             <select
-              name="tier"
-              aria-label="Tier"
-              className="w-full px-3 py-2 text-xs rounded-xl border border-neutral-200 bg-white text-neutral-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950"
-              defaultValue={model.tier ?? ''}
+              name="poolId"
+              aria-label={en ? 'Pool' : 'Pool'}
+              className="w-full min-w-0 px-3 py-2 text-xs rounded-xl border border-neutral-200 bg-white text-neutral-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950"
+              defaultValue={model.poolId ?? ''}
             >
-              <option value="">Per model</option>
-              {MODEL_TIERS.map((t) => (
-                <option key={t} value={t}>{t}</option>
+              <option value="">{en ? 'No pool' : 'Tanpa pool'}</option>
+              {pools.map((pool) => (
+                <option key={pool.id} value={pool.id}>{poolOptionLabel(pool, en)}</option>
               ))}
             </select>
           </Field>
 
-          <Field label="Input Credits / 1M" tip="Credits charged per 1M input (prompt) tokens. Required unless a tier is set.">
+          <Field
+            label={en ? 'Pool weight' : 'Bobot pool'}
+            tip={
+              en
+                ? 'Weight 0: used only when the other models in the pool fail.'
+                : 'Bobot 0: hanya dipakai saat model lain dalam pool gagal.'
+            }
+          >
+            <input
+              name="poolWeight"
+              aria-label={en ? 'Pool weight' : 'Bobot pool'}
+              className="w-full px-3 py-2 text-xs rounded-xl border border-neutral-200 bg-white text-neutral-900 font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950"
+              type="number"
+              defaultValue={model.poolWeight}
+              min={0}
+              step={1}
+            />
+          </Field>
+
+          <Field
+            label={en ? 'Max share (%)' : 'Batas pangsa (%)'}
+            tip={
+              en
+                ? 'Maximum share of pool traffic this model may take, in percent. Leave empty for no cap.'
+                : 'Porsi maksimum trafik pool untuk model ini dalam persen. Kosongkan bila tanpa batas.'
+            }
+          >
+            <input
+              name="poolMaxShareBps"
+              aria-label={en ? 'Max share percent' : 'Persentase batas pangsa'}
+              className="w-full px-3 py-2 text-xs rounded-xl border border-neutral-200 bg-white text-neutral-900 font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950"
+              type="number"
+              defaultValue={model.poolMaxShareBps != null ? model.poolMaxShareBps / 100 : ''}
+              min={0}
+              max={100}
+              step={0.01}
+            />
+          </Field>
+
+          <Field
+            label={en ? 'Image token allowance' : 'Kuota token gambar'}
+            tip={
+              en
+                ? 'Maximum image tokens charged per request through a pool. Leave empty so this model takes no images through a pool.'
+                : 'Token gambar maksimum yang ditagih per request lewat pool. Kosongkan agar model ini tidak menerima gambar lewat pool.'
+            }
+          >
+            <input
+              name="imageTokenAllowance"
+              aria-label={en ? 'Image token allowance' : 'Kuota token gambar'}
+              className="w-full px-3 py-2 text-xs rounded-xl border border-neutral-200 bg-white text-neutral-900 font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950"
+              type="number"
+              defaultValue={model.imageTokenAllowance ?? ''}
+              min={0}
+              step={1}
+            />
+          </Field>
+
+          <Field
+            label="Input Credits / 1M"
+            tip={
+              en
+                ? 'Credits charged per 1M input (prompt) tokens. Empty uses the sell price from the upstream input cost when that cost is set; otherwise required.'
+                : 'Kredit yang ditagih per 1M token input (prompt). Kosong memakai harga jual dari biaya input upstream bila biaya itu diisi; bila tidak, wajib diisi.'
+            }
+          >
             <input
               name="inputCreditsPer1m"
               aria-label="Input Credits per 1M"
@@ -192,7 +270,14 @@ function EditRow({ model, providers, onSaved, onCancel }: {
             />
           </Field>
 
-          <Field label="Output Credits / 1M" tip="Credits charged per 1M output (completion) tokens. Required unless a tier is set.">
+          <Field
+            label="Output Credits / 1M"
+            tip={
+              en
+                ? 'Credits charged per 1M output (completion) tokens. Empty uses the sell price from the upstream output cost when that cost is set; otherwise required.'
+                : 'Kredit yang ditagih per 1M token output (completion). Kosong memakai harga jual dari biaya output upstream bila biaya itu diisi; bila tidak, wajib diisi.'
+            }
+          >
             <input
               name="outputCreditsPer1m"
               aria-label="Output Credits per 1M"
@@ -222,6 +307,45 @@ function EditRow({ model, providers, onSaved, onCancel }: {
               type="number"
               defaultValue={model.providerCostOutputPer1m ?? ''}
               min={0}
+            />
+          </Field>
+
+          <Field
+            label={en ? 'Cached input credits / 1M' : 'Kredit input cache / 1M'}
+            tip={
+              en
+                ? 'Credits charged per 1M cached input tokens. Leave empty to use the input price.'
+                : 'Kredit yang ditagih per 1M token input cache. Kosongkan untuk memakai harga input.'
+            }
+          >
+            <input
+              name="cachedInputCreditsPer1m"
+              aria-label={en ? 'Cached input credits per 1M' : 'Kredit input cache per 1M'}
+              className="w-full px-3 py-2 text-xs rounded-xl border border-neutral-200 bg-white text-neutral-900 font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950"
+              type="number"
+              placeholder={en ? 'Same as input' : 'Sama dengan input'}
+              defaultValue={model.cachedInputCreditsPer1m ?? ''}
+              min={1}
+              step={1}
+            />
+          </Field>
+
+          <Field
+            label={en ? 'Upstream cached input cost / 1M' : 'Biaya input cache upstream / 1M'}
+            tip={
+              en
+                ? 'What the provider charges us per 1M cached input tokens, in credits. Leave blank to use the upstream input cost.'
+                : 'Biaya provider per 1M token input cache, dalam kredit. Kosongkan untuk memakai biaya input upstream.'
+            }
+          >
+            <input
+              name="providerCostCachedInputPer1m"
+              aria-label={en ? 'Upstream cached input cost in credits per 1M' : 'Biaya input cache upstream dalam kredit per 1M'}
+              className="w-full px-3 py-2 text-xs rounded-xl border border-neutral-200 bg-white text-neutral-900 font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950"
+              type="number"
+              defaultValue={model.providerCostCachedInputPer1m ?? ''}
+              min={0}
+              step={1}
             />
           </Field>
 
@@ -271,9 +395,10 @@ function EditRow({ model, providers, onSaved, onCancel }: {
   );
 }
 
-export function ModelsTable({ models, providers, canWrite = true }: {
+export function ModelsTable({ models, providers, pools, canWrite = true }: {
   models: (ModelRow & { providerId: string })[];
   providers: Provider[];
+  pools: ModelPoolOption[];
   canWrite?: boolean;
 }) {
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -425,6 +550,7 @@ export function ModelsTable({ models, providers, canWrite = true }: {
                     key={m.id}
                     model={m}
                     providers={providers}
+                    pools={pools}
                     onSaved={(message) => {
                       setToastMessage({ type: 'success', text: message });
                       setEditingId(null);
@@ -440,7 +566,14 @@ export function ModelsTable({ models, providers, canWrite = true }: {
                     <td className="py-3 px-3 font-mono text-neutral-600 text-xs">{m.providerModelId}</td>
                     <td className="py-3 px-3 font-medium text-neutral-900">{m.providerName}</td>
                     <td className="py-3 px-3 font-mono text-neutral-600">{(m.contextLength / 1000).toFixed(0)}K</td>
-                    <td className="py-3 px-3 font-mono text-neutral-900 font-semibold">{m.inputCreditsPer1m} / {m.outputCreditsPer1m}</td>
+                    <td className="py-3 px-3 font-mono text-neutral-900 font-semibold">
+                      {m.inputCreditsPer1m} / {m.outputCreditsPer1m}
+                      {m.cachedInputCreditsPer1m != null && (
+                        <div className="text-[10px] font-normal text-neutral-500">
+                          cached: {m.cachedInputCreditsPer1m}
+                        </div>
+                      )}
+                    </td>
                     <td className="py-3 px-3 text-neutral-500 text-[11px]">
                       {Array.isArray(m.capabilities) && m.capabilities.length > 0 ? (
                         <div className="flex flex-wrap gap-1">

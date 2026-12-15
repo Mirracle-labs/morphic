@@ -5,6 +5,7 @@ import {
   requestedOutputCap,
   unifyOutputCap,
   clampOutputCap,
+  setOutputCap,
   stripMultiplierParams,
 } from './request-guards.js';
 
@@ -73,4 +74,52 @@ test('clampOutputCap lowers output fields above the entry cap and leaves the res
   const uncapped: Record<string, unknown> = { max_tokens: 16384 };
   clampOutputCap(uncapped, null);
   assert.equal(uncapped.max_tokens, 16384);
+});
+
+test('setOutputCap sets max_tokens when absent and clamps both fields when max_tokens is used', () => {
+  const absent: Record<string, unknown> = { model: 'm' };
+  setOutputCap(absent, 100);
+  assert.deepEqual(absent, { model: 'm', max_tokens: 100 });
+
+  const both: Record<string, unknown> = { max_tokens: 500, max_completion_tokens: 300 };
+  setOutputCap(both, 200);
+  assert.deepEqual(both, { max_tokens: 200, max_completion_tokens: 200 });
+});
+
+test('setOutputCap leaves max_completion_tokens-only requests on that field', () => {
+  const onlyCompletion: Record<string, unknown> = { max_completion_tokens: 500 };
+  setOutputCap(onlyCompletion, 200);
+  assert.deepEqual(onlyCompletion, { max_completion_tokens: 200 });
+  assert.equal('max_tokens' in onlyCompletion, false);
+
+  const underCompletion: Record<string, unknown> = { max_completion_tokens: 50 };
+  setOutputCap(underCompletion, 200);
+  assert.deepEqual(underCompletion, { max_completion_tokens: 50 });
+});
+
+test('setOutputCap replaces invalid values (0, negative, string, null) with the cap', () => {
+  for (const bad of [0, -5, 'abc', null]) {
+    const maxTokensOnly: Record<string, unknown> = { max_tokens: bad };
+    setOutputCap(maxTokensOnly, 100);
+    assert.deepEqual(maxTokensOnly, { max_tokens: 100 }, `max_tokens ${String(bad)}`);
+
+    const completionOnly: Record<string, unknown> = { max_completion_tokens: bad };
+    setOutputCap(completionOnly, 100);
+    assert.deepEqual(completionOnly, { max_completion_tokens: 100 }, `max_completion_tokens ${String(bad)}`);
+    assert.equal('max_tokens' in completionOnly, false, 'client field choice is kept');
+  }
+});
+
+test('setOutputCap handles both fields with invalid values and neither field', () => {
+  const invalidTokensValidCompletion: Record<string, unknown> = { max_tokens: 0, max_completion_tokens: 500 };
+  setOutputCap(invalidTokensValidCompletion, 100);
+  assert.deepEqual(invalidTokensValidCompletion, { max_tokens: 100, max_completion_tokens: 100 });
+
+  const validTokensInvalidCompletion: Record<string, unknown> = { max_tokens: 500, max_completion_tokens: null };
+  setOutputCap(validTokensInvalidCompletion, 100);
+  assert.deepEqual(validTokensInvalidCompletion, { max_tokens: 100, max_completion_tokens: 100 });
+
+  const neither: Record<string, unknown> = {};
+  setOutputCap(neither, 100);
+  assert.deepEqual(neither, { max_tokens: 100 });
 });

@@ -1,6 +1,8 @@
 export interface ModelPricing {
   inputCreditsPer1m: number;
   outputCreditsPer1m: number;
+  /** Cached input price; null/undefined means same as inputCreditsPer1m. */
+  cachedInputCreditsPer1m?: number | null;
 }
 
 export interface ReservationInput {
@@ -46,21 +48,67 @@ export function estimateReservation(input: ReservationInput): number {
   return inputCredits + outputCredits;
 }
 
+/** Clamp reported cached input tokens to a non-negative integer no larger than the prompt. */
+export function clampCachedTokens(promptTokens: number, cachedTokens: number): number {
+  const prompt = Number.isFinite(promptTokens) ? Math.max(0, Math.trunc(promptTokens)) : 0;
+  const cached = Number.isFinite(cachedTokens) ? Math.max(0, Math.trunc(cachedTokens)) : 0;
+  return Math.min(prompt, cached);
+}
+
+export interface SettledChargeInput {
+  promptTokens: number;
+  completionTokens: number;
+  cachedTokens?: number;
+  pricing: ModelPricing;
+  status: 'success' | 'error' | 'partial';
+  estimatedCredits: number;
+  unlimitedPass: boolean;
+}
+
+/**
+ * The single source of truth for the credits reported to clients and stored in
+ * `usage_records.credits_consumed`. `settle` and response handlers both call this:
+ * unlimited passes and error rows charge 0; otherwise actual usage is clamped to the
+ * reservation estimate (never more than reserved) with cached input clamped safely.
+ */
+export function computeSettledCharge(input: SettledChargeInput): number {
+  if (input.unlimitedPass || input.status === 'error') return 0;
+  const cachedTokens = clampCachedTokens(input.promptTokens, input.cachedTokens ?? 0);
+  const actual = actualUsageCredits(
+    input.promptTokens,
+    input.completionTokens,
+    input.pricing,
+    cachedTokens,
+  );
+  return Math.min(actual, input.estimatedCredits);
+}
+
 export function actualUsageCredits(
   promptTokens: number,
   completionTokens: number,
   pricing: ModelPricing,
+  cachedTokens = 0,
 ): number {
-  return (
-    tokensToCredits(promptTokens, pricing.inputCreditsPer1m) +
-    tokensToCredits(completionTokens, pricing.outputCreditsPer1m)
-  );
+  const cached = clampCachedTokens(promptTokens, cachedTokens);
+  const inputRate = pricing.inputCreditsPer1m;
+  const cachedRate = pricing.cachedInputCreditsPer1m;
+  // With no cache (or no distinct cached rate), keep one ceiling over the full prompt exactly as before.
+  const splitCached =
+    cached > 0 &&
+    typeof cachedRate === 'number' &&
+    Number.isFinite(cachedRate) &&
+    cachedRate >= 0 &&
+    cachedRate !== inputRate;
+  const promptCredits = splitCached
+    ? tokensToCredits(promptTokens - cached, inputRate) + tokensToCredits(cached, cachedRate)
+    : tokensToCredits(promptTokens, inputRate);
+  return promptCredits + tokensToCredits(completionTokens, pricing.outputCreditsPer1m);
 }
 
 /**
- * Checkout FX rate. Single source for the API (what users are charged) and the web
- * (what checkout shows and admin reports convert with). Owner reviews it monthly (OWN-04).
- * ponytail: fixed rate; switch to a cached live rate with sanity bounds if FX moves too fast.
+ * Fallback checkout FX rate when the admin-editable `app_settings.idr_per_usd` row is missing.
+ * Callers should pass the loaded rate explicitly; this constant keeps legacy callers and missing-row
+ * paths at the last reviewed default.
  */
 export const IDR_PER_USD = 18_100;
 
@@ -112,17 +160,26 @@ export function passPricing(p: ModelPricing): ModelPricing {
 export const multiplier = (creditsPer1m: number) => creditsPer1m / 1_000_000;
 
 /** Upstream USD per 1M tokens → credits per 1M at cost (no markup). */
-export const costCreditsPer1m = (usdPer1m: number) => Math.ceil((usdPer1m * IDR_PER_USD * 1_000_000) / IDR_PER_1M_BASE_TOKENS);
+export const costCreditsPer1m = (usdPer1m: number, idrPerUsd: number = IDR_PER_USD) =>
+  Math.ceil((usdPer1m * idrPerUsd * 1_000_000) / IDR_PER_1M_BASE_TOKENS);
 
 /** Sell price from upstream cost (credits per 1M), never below 1x. */
 export const sellCreditsPer1m = (costPer1m: number) => Math.max(1_000_000, Math.ceil(costPer1m * PRICE_MARKUP));
 
 /** Package price in Rupiah (`priceCents` holds whole Rupiah for IDR, cents for USD). */
-export function packagePriceIdr(priceCents: number, currency: string | null | undefined): number {
-  return currency === 'IDR' || !currency ? priceCents : Math.round((priceCents / 100) * IDR_PER_USD);
+export function packagePriceIdr(
+  priceCents: number,
+  currency: string | null | undefined,
+  idrPerUsd: number = IDR_PER_USD,
+): number {
+  return currency === 'IDR' || !currency ? priceCents : Math.round((priceCents / 100) * idrPerUsd);
 }
 
 /** Package price in USD cents, never below PayPal's $1.00 floor for converted IDR packages. */
-export function packagePriceUsdCents(priceCents: number, currency: string | null | undefined): number {
-  return currency === 'USD' ? priceCents : Math.max(100, Math.round((priceCents / IDR_PER_USD) * 100));
+export function packagePriceUsdCents(
+  priceCents: number,
+  currency: string | null | undefined,
+  idrPerUsd: number = IDR_PER_USD,
+): number {
+  return currency === 'USD' ? priceCents : Math.max(100, Math.round((priceCents / idrPerUsd) * 100));
 }

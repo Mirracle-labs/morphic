@@ -149,11 +149,13 @@ interface CheckoutModalProps {
   giftCard?: { design: string; recipientEmail: string | null } | null;
   /** Active model from the database for the setup snippets; the package's own model wins. */
   sampleModelId?: string | null;
+  /** Checkout FX rate loaded server-side from app_settings.idr_per_usd. */
+  idrPerUsd: number;
   onClose: () => void;
   onSuccess: (creditsAdded: number) => void;
 }
 
-export function CheckoutModal({ pkg, existingPayment, provider, giftCard, sampleModelId, onClose, onSuccess }: CheckoutModalProps) {
+export function CheckoutModal({ pkg, existingPayment, provider, giftCard, sampleModelId, idrPerUsd, onClose, onSuccess }: CheckoutModalProps) {
   const { t, locale } = useTranslation();
   const [status, setStatus] = useState<PaymentStatus>('idle');
   const [paymentId, setPaymentId] = useState<string | null>(existingPayment?.id ?? null);
@@ -188,9 +190,9 @@ export function CheckoutModal({ pkg, existingPayment, provider, giftCard, sample
     existingPayment?.amountCents != null && (status === 'waiting' || status === 'pending_paypal')
       ? { priceCents: existingPayment.amountCents, currency: existingPayment.currency ?? pkg.currency ?? 'IDR' }
       : pkg;
-  const idrPrice = packagePriceIdr(quoted.priceCents, quoted.currency);
+  const idrPrice = packagePriceIdr(quoted.priceCents, quoted.currency, idrPerUsd);
 
-  const usdPrice = (packagePriceUsdCents(quoted.priceCents, quoted.currency) / 100).toFixed(2);
+  const usdPrice = (packagePriceUsdCents(quoted.priceCents, quoted.currency, idrPerUsd) / 100).toFixed(2);
 
   const isUSD = paymentProvider === 'paypal';
 
@@ -502,7 +504,7 @@ export function CheckoutModal({ pkg, existingPayment, provider, giftCard, sample
   const en = locale === 'en';
   const priceLabel = isUSD ? `$${usdPrice}` : `Rp${idrPrice.toLocaleString('id-ID')}`;
   // Promo: the base-rate price, struck through beside what is actually charged.
-  const listPrice = pkg.kind ? fmtListPrice({ ...(pkg as BillingPackage), ...quoted }, isUSD) : null;
+  const listPrice = pkg.kind ? fmtListPrice({ ...(pkg as BillingPackage), ...quoted }, isUSD, idrPerUsd) : null;
   const resolving = status === 'waiting' || status === 'pending_paypal' || status === 'creating';
   const focusRing = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950 focus-visible:ring-offset-2';
   const sampleKey = provisionedToken || 'mp-live-...';
@@ -585,7 +587,7 @@ export function CheckoutModal({ pkg, existingPayment, provider, giftCard, sample
                 {listPrice && <s className="text-lg text-neutral-500">{listPrice}</s>}
                 <span className="font-heading text-3xl font-bold tracking-tight text-neutral-950">{priceLabel}</span>
               </p>
-              {pkg.kind && <p className="text-sm text-neutral-600">{packageSummary(pkg as BillingPackage, en)}</p>}
+              {pkg.kind && <p className="text-sm text-neutral-600">{packageSummary(pkg as BillingPackage, en, idrPerUsd)}</p>}
             </div>
           )}
 
@@ -745,7 +747,7 @@ export function CheckoutModal({ pkg, existingPayment, provider, giftCard, sample
                 <div>
                   <p className="text-sm font-semibold text-neutral-950">{en ? 'Tokens added to your account' : 'Token sudah masuk ke akunmu'}</p>
                   <p className="text-sm text-neutral-600">
-                    {pkg.kind ? packageSummary(pkg as BillingPackage, en) : `+${formatCredits(pkg.creditAllowance)}`}
+                    {pkg.kind ? packageSummary(pkg as BillingPackage, en, idrPerUsd) : `+${formatCredits(pkg.creditAllowance)}`}
                   </p>
                 </div>
               </div>

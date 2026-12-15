@@ -3,6 +3,9 @@ import { and, eq, gt, gte, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import { db, withTransaction } from './index.ts';
 import * as s from './schema.ts';
 import {
+  actualUsageCredits,
+  clampCachedTokens,
+  computeSettledCharge,
   estimateReservation,
   passPricing,
   TOKEN_PACK_HOURS,
@@ -48,7 +51,7 @@ export class InsufficientCreditsError extends Error {
 }
 
 export interface ModelRow {
-  id: string;
+  id: string | null;
   contextLength: number;
   pricing: ModelPricing;
 }
@@ -58,9 +61,11 @@ export interface Reservation {
   sourceType: 'balance' | 'entitlement';
   sourceId: string | null;
   estimatedCredits: number;
+  /** True when funded by an unlimited pass (sourceType entitlement alone also covers token packs). */
+  unlimitedPass: boolean;
 }
 
-function hardReserveCap(): number {
+export function hardReserveCap(): number {
   return Number(process.env.HARD_RESERVE_CAP ?? 16384);
 }
 
@@ -108,6 +113,7 @@ interface Source {
   sourceId: string | null;
   /** Reserve amount in this source's unit: raw tokens for an unlimited pass, credits otherwise. */
   estimate: number;
+  unlimitedPass: boolean;
 }
 
 export function hasSufficientFundingSource(input: {
@@ -145,35 +151,48 @@ export function isHeldReserveFailure(input: {
  *  2. token pack or model allowance (credits, multiplier applies), soonest expiry first
  *  3. balance
  * Over the fair-use cap falls through to 2/3, so a heavy day is billed, never blocked.
+ * `modelAgnosticOnly` (pool requests) skips model-bound passes/allowances and uses only
+ * model-agnostic packs before balance.
  */
-async function pickSource(tx: Tx, userId: string, modelId: string, est: { credits: number; raw: number }): Promise<Source | null> {
+async function pickSource(
+  tx: Tx,
+  userId: string,
+  modelId: string | null,
+  est: { credits: number; raw: number },
+  modelAgnosticOnly = false,
+): Promise<Source | null> {
   const now = new Date();
-  const [pass] = await tx
-    .select()
-    .from(s.entitlements)
-    .where(
-      and(
-        eq(s.entitlements.userId, userId),
-        eq(s.entitlements.status, 'active'),
-        eq(s.entitlements.unlimited, true),
-        eq(s.entitlements.modelId, modelId),
-        gt(s.entitlements.expiresAt, now),
-      ),
-    )
-    .orderBy(s.entitlements.expiresAt)
-    .limit(1)
-    .for('update');
-  if (pass) {
-    let remaining = pass.remaining;
-    if (pass.resetsAt && pass.resetsAt <= now) {
-      const days = Math.floor((now.getTime() - pass.resetsAt.getTime()) / 86_400_000) + 1;
-      remaining = pass.allowance;
-      await tx
-        .update(s.entitlements)
-        .set({ remaining, resetsAt: new Date(pass.resetsAt.getTime() + days * 86_400_000) })
-        .where(eq(s.entitlements.id, pass.id));
+  const agnostic = modelAgnosticOnly || modelId === null;
+  if (!agnostic && modelId) {
+    const [pass] = await tx
+      .select()
+      .from(s.entitlements)
+      .where(
+        and(
+          eq(s.entitlements.userId, userId),
+          eq(s.entitlements.status, 'active'),
+          eq(s.entitlements.unlimited, true),
+          eq(s.entitlements.modelId, modelId),
+          gt(s.entitlements.expiresAt, now),
+        ),
+      )
+      .orderBy(s.entitlements.expiresAt)
+      .limit(1)
+      .for('update');
+    if (pass) {
+      let remaining = pass.remaining;
+      if (pass.resetsAt && pass.resetsAt <= now) {
+        const days = Math.floor((now.getTime() - pass.resetsAt.getTime()) / 86_400_000) + 1;
+        remaining = pass.allowance;
+        await tx
+          .update(s.entitlements)
+          .set({ remaining, resetsAt: new Date(pass.resetsAt.getTime() + days * 86_400_000) })
+          .where(eq(s.entitlements.id, pass.id));
+      }
+      if (remaining >= est.raw) {
+        return { sourceType: 'entitlement', sourceId: pass.id, estimate: est.raw, unlimitedPass: true };
+      }
     }
-    if (remaining >= est.raw) return { sourceType: 'entitlement', sourceId: pass.id, estimate: est.raw };
   }
 
   const [ent] = await tx
@@ -184,7 +203,9 @@ async function pickSource(tx: Tx, userId: string, modelId: string, est: { credit
         eq(s.entitlements.userId, userId),
         eq(s.entitlements.status, 'active'),
         eq(s.entitlements.unlimited, false),
-        or(eq(s.entitlements.modelId, modelId), isNull(s.entitlements.modelId)),
+        agnostic
+          ? isNull(s.entitlements.modelId)
+          : or(eq(s.entitlements.modelId, modelId!), isNull(s.entitlements.modelId)),
         gt(s.entitlements.expiresAt, now),
         gte(s.entitlements.remaining, est.credits),
       ),
@@ -192,7 +213,7 @@ async function pickSource(tx: Tx, userId: string, modelId: string, est: { credit
     .orderBy(s.entitlements.expiresAt)
     .limit(1)
     .for('update');
-  if (ent) return { sourceType: 'entitlement', sourceId: ent.id, estimate: est.credits };
+  if (ent) return { sourceType: 'entitlement', sourceId: ent.id, estimate: est.credits, unlimitedPass: false };
 
   const [bal] = await tx
     .select()
@@ -201,7 +222,7 @@ async function pickSource(tx: Tx, userId: string, modelId: string, est: { credit
     .for('update');
 
   if (bal && bal.credits >= est.credits) {
-    return { sourceType: 'balance', sourceId: null, estimate: est.credits };
+    return { sourceType: 'balance', sourceId: null, estimate: est.credits, unlimitedPass: false };
   }
   return null;
 }
@@ -214,6 +235,7 @@ function insufficientCreditsError(
     promptTokens: number;
     estimatedCredits: number;
     estimatedRaw: number;
+    modelAgnosticOnly?: boolean;
   },
   retryFailed: true,
 ): Promise<InsufficientCreditsError>;
@@ -225,6 +247,7 @@ function insufficientCreditsError(
     promptTokens: number;
     estimatedCredits: number;
     estimatedRaw: number;
+    modelAgnosticOnly?: boolean;
   },
   retryFailed?: false,
 ): Promise<InsufficientCreditsError | null>;
@@ -236,10 +259,13 @@ async function insufficientCreditsError(
     promptTokens: number;
     estimatedCredits: number;
     estimatedRaw: number;
+    modelAgnosticOnly?: boolean;
   },
   retryFailed = false,
 ): Promise<InsufficientCreditsError | null> {
   const now = new Date();
+  const modelId = input.model.id;
+  const agnostic = (input.modelAgnosticOnly ?? false) || modelId === null;
   const [balance] = await tx
     .select({ credits: s.balances.credits })
     .from(s.balances)
@@ -252,29 +278,42 @@ async function insufficientCreditsError(
         eq(s.entitlements.userId, input.userId),
         eq(s.entitlements.status, 'active'),
         eq(s.entitlements.unlimited, false),
-        or(eq(s.entitlements.modelId, input.model.id), isNull(s.entitlements.modelId)),
+        agnostic
+          ? isNull(s.entitlements.modelId)
+          : or(eq(s.entitlements.modelId, modelId!), isNull(s.entitlements.modelId)),
         gt(s.entitlements.expiresAt, now),
       ),
     );
-  const [pass] = await tx
-    .select({
-      id: s.entitlements.id,
-      remaining: s.entitlements.remaining,
-      allowance: s.entitlements.allowance,
-      resetsAt: s.entitlements.resetsAt,
-    })
-    .from(s.entitlements)
-    .where(
-      and(
-        eq(s.entitlements.userId, input.userId),
-        eq(s.entitlements.status, 'active'),
-        eq(s.entitlements.unlimited, true),
-        eq(s.entitlements.modelId, input.model.id),
-        gt(s.entitlements.expiresAt, now),
-      ),
-    )
-    .orderBy(s.entitlements.expiresAt)
-    .limit(1);
+  let pass:
+    | {
+        id: string;
+        remaining: number;
+        allowance: number;
+        resetsAt: Date | null;
+      }
+    | undefined;
+  if (!agnostic) {
+    const [row] = await tx
+      .select({
+        id: s.entitlements.id,
+        remaining: s.entitlements.remaining,
+        allowance: s.entitlements.allowance,
+        resetsAt: s.entitlements.resetsAt,
+      })
+      .from(s.entitlements)
+      .where(
+        and(
+          eq(s.entitlements.userId, input.userId),
+          eq(s.entitlements.status, 'active'),
+          eq(s.entitlements.unlimited, true),
+          eq(s.entitlements.modelId, modelId!),
+          gt(s.entitlements.expiresAt, now),
+        ),
+      )
+      .orderBy(s.entitlements.expiresAt)
+      .limit(1);
+    pass = row;
+  }
   const heldRows = await tx
     .select({
       sourceType: s.reservations.sourceType,
@@ -342,6 +381,8 @@ export async function reserve(input: {
   promptTokens: number;
   requestedMaxTokens: number | null;
   requestId: string;
+  /** Pool requests: skip model-bound passes/allowances and keep only model-agnostic packs. */
+  modelAgnosticOnly?: boolean;
 }): Promise<Reservation> {
   const base = {
     promptTokens: input.promptTokens,
@@ -353,9 +394,10 @@ export async function reserve(input: {
     credits: estimateReservation({ ...base, pricing: input.model.pricing }),
     raw: estimateReservation({ ...base, pricing: passPricing(input.model.pricing) }),
   };
+  const modelAgnosticOnly = input.modelAgnosticOnly ?? false;
 
   return withTransaction(async (tx) => {
-    let source = await pickSource(tx, input.userId, input.model.id, est);
+    let source = await pickSource(tx, input.userId, input.model.id, est, modelAgnosticOnly);
     if (!source) {
       const refusal = await insufficientCreditsError(tx, {
         userId: input.userId,
@@ -363,10 +405,11 @@ export async function reserve(input: {
         promptTokens: input.promptTokens,
         estimatedCredits: est.credits,
         estimatedRaw: est.raw,
+        modelAgnosticOnly,
       });
       if (refusal) throw refusal;
 
-      source = await pickSource(tx, input.userId, input.model.id, est);
+      source = await pickSource(tx, input.userId, input.model.id, est, modelAgnosticOnly);
       if (!source) {
         throw await insufficientCreditsError(
           tx,
@@ -376,6 +419,7 @@ export async function reserve(input: {
             promptTokens: input.promptTokens,
             estimatedCredits: est.credits,
             estimatedRaw: est.raw,
+            modelAgnosticOnly,
           },
           true,
         );
@@ -412,7 +456,7 @@ export async function reserve(input: {
       .values({
         userId: input.userId,
         apiKeyId: input.apiKeyId,
-        modelId: input.model.id,
+        modelId: modelAgnosticOnly ? null : input.model.id,
         sourceType: source.sourceType,
         sourceId: source.sourceId,
         estimatedCredits,
@@ -425,6 +469,7 @@ export async function reserve(input: {
       sourceType: res!.sourceType,
       sourceId: res!.sourceId,
       estimatedCredits: res!.estimatedCredits,
+      unlimitedPass: source.unlimitedPass,
     };
   });
 }
@@ -434,6 +479,8 @@ export async function settle(input: {
   userId: string;
   promptTokens: number;
   completionTokens: number;
+  /** Provider-reported cached input tokens (clamped to 0..promptTokens on settlement). */
+  cachedTokens?: number;
   pricing: ModelPricing;
   /** Provider's price in credits per 1M tokens; enables upstream-cost / margin tracking. */
   upstreamPricing?: ModelPricing | null;
@@ -447,6 +494,14 @@ export async function settle(input: {
   latencyMs?: number | null;
   streamed?: boolean;
   app?: string | null;
+  servedModelId?: string | null;
+  providerId?: string | null;
+  poolId?: string | null;
+  /**
+   * Record upstream cost on an `error` row only when the provider actually produced tokens
+   * (refund-on-break streams or post-200 invalid bodies with known usage), never for pre-200 failures.
+   */
+  recordUpstreamCost?: boolean;
 }): Promise<{
   actualCredits: number;
   refunded: number;
@@ -455,11 +510,11 @@ export async function settle(input: {
   unlimitedPass: boolean;
 }> {
   const chargeable = input.status !== 'error';
+  const cachedTokens = clampCachedTokens(input.promptTokens, input.cachedTokens ?? 0);
   const up = input.upstreamPricing;
   const upstreamCostCredits =
-    chargeable && up
-      ? tokensToCredits(input.promptTokens, up.inputCreditsPer1m) +
-        tokensToCredits(input.completionTokens, up.outputCreditsPer1m)
+    (chargeable || input.recordUpstreamCost === true) && up
+      ? actualUsageCredits(input.promptTokens, input.completionTokens, up, cachedTokens)
       : null;
 
   return withTransaction(async (tx) => {
@@ -472,25 +527,26 @@ export async function settle(input: {
       throw new Error(`reservation ${input.reservation.id} not in reserved state`);
     }
 
-    // An unlimited pass is metered in input-equivalent tokens against its fair-use cap and was paid upfront.
-    const [pass] =
-      res.sourceType === 'entitlement' && res.sourceId
-        ? await tx
-            .select({ id: s.entitlements.id })
-            .from(s.entitlements)
-            .where(and(eq(s.entitlements.id, res.sourceId), eq(s.entitlements.unlimited, true)))
-        : [];
-    const unlimitedPass = Boolean(pass);
+    // Use the flag captured by pickSource on the reservation (not sourceType, which also
+    // covers token packs) instead of re-querying the entitlement table.
+    const unlimitedPass = input.reservation.unlimitedPass;
     const pricing = unlimitedPass ? passPricing(input.pricing) : input.pricing;
-    const actual =
-      chargeable
-        ? tokensToCredits(input.promptTokens, pricing.inputCreditsPer1m) +
-          tokensToCredits(input.completionTokens, pricing.outputCreditsPer1m)
-        : 0;
+    const actual = chargeable
+      ? actualUsageCredits(input.promptTokens, input.completionTokens, pricing, cachedTokens)
+      : 0;
     // actual is clamped to estimate: settlement never charges more than reserved
     const charged = Math.min(actual, res.estimatedCredits);
     const refunded = res.estimatedCredits - charged;
-    const actualCredits = unlimitedPass ? 0 : charged;
+    // Reported/stored credits use the shared pure function so handlers cannot diverge.
+    const actualCredits = computeSettledCharge({
+      promptTokens: input.promptTokens,
+      completionTokens: input.completionTokens,
+      cachedTokens: input.cachedTokens ?? 0,
+      pricing: input.pricing,
+      status: input.status,
+      estimatedCredits: res.estimatedCredits,
+      unlimitedPass,
+    });
 
     // usage record
     const [usage] = await tx
@@ -498,9 +554,12 @@ export async function settle(input: {
       .values({
         userId: input.userId,
         apiKeyId: res.apiKeyId,
-        modelId: res.modelId,
+        modelId: input.servedModelId !== undefined ? input.servedModelId : res.modelId,
+        providerId: input.providerId ?? null,
+        poolId: input.poolId ?? null,
         requestId: input.requestId,
         promptTokens: input.promptTokens,
+        cachedTokens,
         completionTokens: input.completionTokens,
         totalTokens: input.promptTokens + input.completionTokens,
         creditsConsumed: actualCredits,

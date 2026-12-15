@@ -153,7 +153,8 @@ test('Phase2: non-stream text, x-api-key, ?beta=true, and alias mapping', async 
   assert.equal(body.model, 'claude-3-5-sonnet-20241022');
   assert.deepEqual(body.content, [{ type: 'text', text: 'Hello from upstream' }]);
   assert.equal(body.stop_reason, 'end_turn');
-  assert.deepEqual(body.usage, { input_tokens: 3, output_tokens: 2 });
+  assert.deepEqual(body.usage, { input_tokens: 3, output_tokens: 2, charge_credits: 5 });
+  assert.equal(res.headers.get('x-morphic-charge'), '5');
 
   // The upstream receives the OpenAI shape with the provider's model string.
   assert.equal(forwarded.model, 'upstream-model');
@@ -497,6 +498,13 @@ test('Phase2: /v1/models exposes the synthetic Claude alias when configured', as
   const { rawKey } = await mkUser();
   const res = await app.request('/v1/models', { headers: { Authorization: `Bearer ${rawKey}` } });
   assert.equal(res.status, 200);
-  const body = (await res.json()) as { data: Array<{ id: string }> };
-  assert.equal(body.data.some((entry) => entry.id === 'claude-sonnet-4-5'), true);
+  const body = (await res.json()) as {
+    data: Array<{
+      id: string;
+      pricing?: { input_credits_per_1m: number; output_credits_per_1m: number };
+    }>;
+  };
+  const alias = body.data.find((entry) => entry.id === 'claude-sonnet-4-5');
+  assert.ok(alias);
+  assert.deepEqual(alias.pricing, { input_credits_per_1m: 1_000_000, output_credits_per_1m: 1_000_000 });
 });

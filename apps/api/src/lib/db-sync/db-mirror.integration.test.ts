@@ -232,14 +232,14 @@ afterEach(async () => {
   await dropReplication();
 });
 
-test('clone copies 22 and empties 4', opts, async () => {
+test('clone copies 24 and empties 4', opts, async () => {
   await seed(dbLocal);
   const bUserId = await insertUser(dbB);
   await insertSessions(dbB, bUserId, 1);
 
   const clone = await cloneDatabase({ sourceUrl: LOCAL, destinationUrl: B });
   assert.equal(clone.committed, true);
-  assert.equal(clone.tables.length, 22);
+  assert.equal(clone.tables.length, 24);
   assert.equal((await compareDatabases(LOCAL, B)).matches, true);
   for (const table of ['sessions', 'verifications', 'job_leases', 'request_logs']) {
     assert.equal(await countRows(dbB, table), 0, table);

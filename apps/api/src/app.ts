@@ -66,11 +66,19 @@ app.use(
     // Allowed request origin
     origin: process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000',
     // Allowed headers from FE to BE
-    allowHeaders: ['Content-Type', 'Authorization', 'x-api-key', 'anthropic-version', 'anthropic-beta', 'x-goog-api-key', 'x-internal-secret'],
+    allowHeaders: ['Content-Type', 'Authorization', 'x-api-key', 'anthropic-version', 'anthropic-beta', 'x-goog-api-key', 'x-internal-secret', 'x-session-id'],
     // Allowed HTTP methods
     allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
     // Expose headers to FE
-    exposeHeaders: ['Content-Length', 'X-Request-Id', 'X-RateLimit-Limit-Requests', 'X-RateLimit-Remaining-Requests', 'Retry-After'],
+    exposeHeaders: [
+      'Content-Length',
+      'X-Request-Id',
+      'X-RateLimit-Limit-Requests',
+      'X-RateLimit-Remaining-Requests',
+      'Retry-After',
+      'X-Morphic-Served-Model',
+      'X-Morphic-Charge',
+    ],
     maxAge: 600, // cache preflight 10 minutes
     credentials: true,
   })

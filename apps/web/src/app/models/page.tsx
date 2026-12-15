@@ -6,6 +6,7 @@ import { db, schema as s } from '@morphic/db';
 import { getSessionSafe } from '@/lib/auth';
 import Navbar from '@/components/Navbar';
 import ModelsExplorer from '@/components/ModelsExplorer';
+import type { PoolCard } from '@/components/TierCards';
 import Footer from '@/components/Footer';
 import { AutoRefresh } from '@/components/AutoRefresh';
 import { memo } from '@/lib/memo';
@@ -32,8 +33,8 @@ export async function generateMetadata() {
 const HOURS = 24;
 
 /** Our active models with their real traffic: 7-day tokens and 24 hourly success buckets. */
-async function loadCatalog(): Promise<CatalogModel[]> {
-  const [models, pool, providers, volume, hourly] = await Promise.all([
+async function loadCatalog(): Promise<{ models: CatalogModel[]; pools: PoolCard[] }> {
+  const [models, pool, providers, volume, hourly, poolRows] = await Promise.all([
     db
       .select({
         id: s.models.id,
@@ -47,6 +48,7 @@ async function loadCatalog(): Promise<CatalogModel[]> {
         capabilities: s.models.capabilities,
         inputCreditsPer1m: s.models.inputCreditsPer1m,
         outputCreditsPer1m: s.models.outputCreditsPer1m,
+        poolId: s.models.poolId,
       })
       .from(s.models)
       .innerJoin(s.providers, eq(s.models.providerId, s.providers.id))
@@ -88,6 +90,20 @@ async function loadCatalog(): Promise<CatalogModel[]> {
       .from(s.requestLogs)
       .where(sql`${s.requestLogs.createdAt} > now() - interval '${sql.raw(String(HOURS))} hours'`)
       .groupBy(sql`1, 2`),
+    db
+      .select({
+        id: s.modelPools.id,
+        slug: s.modelPools.slug,
+        displayName: s.modelPools.displayName,
+        description: s.modelPools.description,
+          descriptionId: s.modelPools.descriptionId,
+        inputCreditsPer1m: s.modelPools.inputCreditsPer1m,
+        outputCreditsPer1m: s.modelPools.outputCreditsPer1m,
+        cachedInputCreditsPer1m: s.modelPools.cachedInputCreditsPer1m,
+      })
+      .from(s.modelPools)
+      .where(eq(s.modelPools.status, 'active'))
+      .orderBy(asc(s.modelPools.sortOrder), asc(s.modelPools.slug)),
   ]);
   const visionBy = new Map<string, boolean[]>();
   for (const p of pool) visionBy.set(p.modelId, [...(visionBy.get(p.modelId) ?? []), p.supportsVision]);
@@ -102,8 +118,14 @@ async function loadCatalog(): Promise<CatalogModel[]> {
 
   // Only models the gateway can serve right now, so this count matches the dashboard's "ready".
   const ready = readyModelIds(models, providers, pool);
+  const pools: PoolCard[] = poolRows.map((poolRow) => ({
+    ...poolRow,
+    models: models
+      .filter((model) => ready.has(model.id) && model.poolId === poolRow.id)
+      .map((model) => model.displayName),
+  }));
   // Upstream providers stay on the server; the page only learns about the model.
-  const live = models.filter((m) => ready.has(m.id)).map(({ id, providerId: _p, fallbackProviderId: _f, ...m }) => ({
+  const live = models.filter((m) => ready.has(m.id)).map(({ id, providerId: _p, fallbackProviderId: _f, poolId: _pool, ...m }) => ({
     ...m,
     capabilities: m.capabilities ?? [],
     maker: makerFromId(m.publicModelId),
@@ -111,14 +133,14 @@ async function loadCatalog(): Promise<CatalogModel[]> {
     tokens7d: tokensBy.get(id) ?? 0,
     hourly: bucketsBy.get(id) ?? Array.from({ length: HOURS }, () => ({ total: 0, errors: 0 })),
   }));
-  return buildCatalog(snapshot.models as SnapshotModel[], live);
+  return { models: buildCatalog(snapshot.models as SnapshotModel[], live), pools };
 }
 
 export default async function ModelsPage() {
   // Session and catalog in parallel. The catalog is the same for every visitor, so concurrent
   // renders share one query for 90s; AutoRefresh keeps an open tab current.
   // An unreachable DB shows an empty catalog rather than models we cannot serve.
-  const [session, models] = await Promise.all([
+  const [session, catalog] = await Promise.all([
     headers()
       .then((h) => getSessionSafe(h))
       .catch((err) => {
@@ -127,14 +149,14 @@ export default async function ModelsPage() {
       }),
     memo('public:models', LIVE_TTL_MS, loadCatalog).catch((err) => {
       console.warn('[ModelsPage] Catalog read failed:', err);
-      return [] as CatalogModel[];
+      return { models: [] as CatalogModel[], pools: [] as PoolCard[] };
     }),
   ]);
 
   return (
     <main className="min-h-screen bg-[#fafafa] text-neutral-900 selection:bg-neutral-900 selection:text-white flex flex-col justify-between overflow-x-clip">
       <Navbar session={session} />
-      <ModelsExplorer models={models} />
+      <ModelsExplorer models={catalog.models} pools={catalog.pools} />
       <AutoRefresh />
       <Footer />
     </main>

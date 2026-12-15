@@ -149,6 +149,32 @@ export const providers = pgTable('providers', {
   updatedAt: updatedAt(),
 });
 
+export const modelPools = pgTable(
+  'model_pools',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    slug: text('slug').notNull().unique(),
+    displayName: text('display_name').notNull(),
+    description: text('description'),
+    descriptionId: text('description_id'),
+    inputCreditsPer1m: bigint('input_credits_per_1m', { mode: 'number' }).notNull(),
+    outputCreditsPer1m: bigint('output_credits_per_1m', { mode: 'number' }).notNull(),
+    cachedInputCreditsPer1m: bigint('cached_input_credits_per_1m', { mode: 'number' }),
+    marginFloorBps: integer('margin_floor_bps').notNull().default(1500),
+    floorEnabled: boolean('floor_enabled').notNull().default(true),
+    status: text('status', { enum: ['active', 'inactive'] }).notNull().default('active'),
+    sortOrder: integer('sort_order').notNull().default(0),
+    maxAttempts: integer('max_attempts').notNull().default(4),
+    stickyTtlSeconds: integer('sticky_ttl_seconds').notNull().default(1800),
+    shareWindowMinutes: integer('share_window_minutes').notNull().default(60),
+    shareMinSample: integer('share_min_sample').notNull().default(20),
+    createdAt: now(),
+    updatedAt: updatedAt(),
+    updatedBy: uuid('updated_by').references(() => users.id, { onDelete: 'set null' }),
+  },
+  (t) => [check('model_pools_slug_check', sql`${t.slug} ~ '^[a-z][a-z0-9-]{1,31}$'`)],
+);
+
 export const models = pgTable(
   'models',
   {
@@ -164,12 +190,19 @@ export const models = pgTable(
     capabilities: jsonb('capabilities').$type<string[]>().notNull().default([]),
     inputCreditsPer1m: bigint('input_credits_per_1m', { mode: 'number' }).notNull(),
     outputCreditsPer1m: bigint('output_credits_per_1m', { mode: 'number' }).notNull(),
+    // Null = cached input is billed at the input price.
+    cachedInputCreditsPer1m: bigint('cached_input_credits_per_1m', { mode: 'number' }),
     // Upstream price in CREDITS per 1M tokens (same unit as the sell price above), for margin tracking.
     providerCostInputPer1m: bigint('provider_cost_input_per_1m', { mode: 'number' }),
     providerCostOutputPer1m: bigint('provider_cost_output_per_1m', { mode: 'number' }),
+    providerCostCachedInputPer1m: bigint('provider_cost_cached_input_per_1m', { mode: 'number' }),
     status: text('status', { enum: ['active', 'inactive', 'deprecated'] }).notNull().default('active'),
     // Null = priced per model. Set = bills at the tier's fixed price (see tierCreditsPer1m).
     tier: text('tier', { enum: ['frontier', 'thinking', 'flash'] }),
+    poolId: uuid('pool_id').references(() => modelPools.id, { onDelete: 'restrict' }),
+    poolWeight: integer('pool_weight').notNull().default(100),
+    poolMaxShareBps: integer('pool_max_share_bps'),
+    imageTokenAllowance: integer('image_token_allowance'),
     replacementModelAlias: text('replacement_model_alias'),
     // DEPRECATED (Pooling Phase 1B). Legacy single-fallback wiring, kept for one transition
     // period: it is read only when a model has zero enabled model_provider_pool rows (plan D2).
@@ -219,6 +252,9 @@ export const modelProviderPool = pgTable(
     // (the same rule as today's ResolvedRoute.upstreamPricing).
     costInputPer1m: integer('cost_input_per_1m'),
     costOutputPer1m: integer('cost_output_per_1m'),
+    // Cached-input upstream cost override (integer, same type as cost_input_per_1m); applies when
+    // the entry's input/output override is complete, else conservative fallback rules apply.
+    costCachedInputPer1m: integer('cost_cached_input_per_1m'),
     // Per-entry override for slow first-token models (streaming only).
     ttfbTimeoutMs: integer('ttfb_timeout_ms'),
     // Informational tag only; no automatic enforcement in this phase.
@@ -423,8 +459,11 @@ export const usageRecords = pgTable(
     // Nullable + set null: deleting a provider/model keeps this billing row, just unlinked.
     modelId: uuid('model_id').references(() => models.id, { onDelete: 'set null' }),
     providerId: uuid('provider_id').references(() => providers.id, { onDelete: 'set null' }),
+    // Nullable, no FK: the pool may be renamed/removed later while usage history stays intact.
+    poolId: uuid('pool_id'),
     requestId: text('request_id').notNull().unique(),
     promptTokens: integer('prompt_tokens').notNull().default(0),
+    cachedTokens: integer('cached_tokens').notNull().default(0),
     completionTokens: integer('completion_tokens').notNull().default(0),
     totalTokens: integer('total_tokens').notNull().default(0),
     creditsConsumed: bigint('credits_consumed', { mode: 'number' }).notNull().default(0),
@@ -595,6 +634,15 @@ export const adminAuditLog = pgTable(
   (t) => [index('audit_admin_idx').on(t.adminId), index('audit_created_idx').on(t.createdAt)],
 );
 
+// ── App settings (admin-editable runtime configuration) ──
+
+export const appSettings = pgTable('app_settings', {
+  key: text('key').primaryKey(),
+  value: jsonb('value').notNull(),
+  updatedAt: updatedAt(),
+  updatedBy: uuid('updated_by').references(() => users.id, { onDelete: 'set null' }),
+});
+
 // ── Background job leases (Pooling Phase 2A) ──────────
 /**
  * Time-based lease for the five background jobs. A node claims a lease with a
@@ -690,9 +738,14 @@ export const providersRelations = relations(providers, ({ many }) => ({
   models: many(models),
 }));
 
+export const modelPoolsRelations = relations(modelPools, ({ many }) => ({
+  models: many(models),
+}));
+
 export const modelsRelations = relations(models, ({ one, many }) => ({
   provider: one(providers, { fields: [models.providerId], references: [providers.id] }),
   fallbackProvider: one(providers, { fields: [models.fallbackProviderId], references: [providers.id] }),
+  pool: one(modelPools, { fields: [models.poolId], references: [modelPools.id] }),
   requestLogs: many(requestLogs),
   providerPool: many(modelProviderPool),
 }));

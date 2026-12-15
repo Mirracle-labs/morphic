@@ -176,6 +176,34 @@
       "when": 1797142594227,
       "tag": "0024_model_tier",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1797338261878,
+      "tag": "0025_needy_kinsey_walden",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1797340061485,
+      "tag": "0026_pool_descriptions",
+      "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1797341033143,
+      "tag": "0027_mighty_thunderbolt",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1797350092349,
+      "tag": "0028_dry_carmella_unuscione",
+      "breakpoints": true
     }
   ]
 }

@@ -5,7 +5,7 @@
 //   pnpm --filter @morphic/db exec tsx --env-file=../../.env src/seed-gonka-2026-12.ts          # dry run
 //   pnpm --filter @morphic/db exec tsx --env-file=../../.env src/seed-gonka-2026-12.ts --apply  # write
 import { eq } from 'drizzle-orm';
-import { costCreditsPer1m, tierCreditsPer1m, type ModelTier } from '@morphic/shared/credits';
+import { costCreditsPer1m, IDR_PER_USD, tierCreditsPer1m, type ModelTier } from '@morphic/shared/credits';
 import { db, schema as s } from './index';
 
 const apply = process.argv.includes('--apply');
@@ -21,6 +21,14 @@ const MODELS: { publicModelId: string; providerModelId: string; displayName: str
 ];
 const MAX_OUTPUT = 16_384;
 
+const poolRows = await db.select({ id: s.modelPools.id, slug: s.modelPools.slug }).from(s.modelPools);
+const poolIdBySlug = new Map(poolRows.map((pool) => [pool.slug, pool.id]));
+function poolIdForTier(tier: ModelTier): string {
+  const poolId = poolIdBySlug.get(tier);
+  if (!poolId) throw new Error(`model_pools row for slug "${tier}" not found; run migrations first`);
+  return poolId;
+}
+
 let [provider] = await db.select({ id: s.providers.id }).from(s.providers).where(eq(s.providers.name, NAME)).limit(1);
 if (provider) log(`provider ${NAME}: exists`);
 else {
@@ -34,10 +42,12 @@ for (const m of MODELS) {
     log(`model ${m.publicModelId}: exists`);
     continue;
   }
+  const poolId = poolIdForTier(m.tier);
   log(`model ${m.publicModelId}: create, tier ${m.tier}`);
   if (!apply) continue;
   const { vision, tier, usd, ...model } = m;
-  const cost = costCreditsPer1m(usd);
+  // One-off catalog seed: uses the fallback constant rate explicitly, not the admin app_settings rate.
+  const cost = costCreditsPer1m(usd, IDR_PER_USD);
   const [created] = await db
     .insert(s.models)
     .values({
@@ -46,6 +56,7 @@ for (const m of MODELS) {
       capabilities: ['chat', 'coding', 'tool-calling', ...(vision ? ['vision', 'multimodal'] : [])],
       ...tierCreditsPer1m(tier),
       tier,
+      poolId,
       providerCostInputPer1m: cost,
       providerCostOutputPer1m: cost,
       status: 'active',

@@ -14,13 +14,15 @@ const EASE = [0.16, 1, 0.3, 1] as const;
 interface PricingComparisonTableProps {
   /** Active packages from the database; the columns are the kinds of package on sale. */
   packages: BillingPackage[];
+  /** Checkout FX rate loaded server-side from app_settings.idr_per_usd. */
+  idrPerUsd: number;
   isLoggedIn?: boolean;
 }
 
-export default function PricingComparisonTable({ packages, isLoggedIn = false }: PricingComparisonTableProps) {
+export default function PricingComparisonTable({ packages, idrPerUsd, isLoggedIn = false }: PricingComparisonTableProps) {
   const { locale } = useTranslation();
   const en = locale === 'en';
-  const { columns, groups } = buildPricingMatrix(packages, en, GATEWAY_LIMITS);
+  const { columns, groups } = buildPricingMatrix(packages, en, GATEWAY_LIMITS, idrPerUsd);
 
   const [pickedKind, setPickedKind] = useState<PackageKind | null>(null);
   if (columns.length === 0) return null;

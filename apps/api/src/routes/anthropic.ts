@@ -3,7 +3,7 @@ import type { Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { streamSSE } from 'hono/streaming';
-import { estimatePromptTokens } from '@morphic/shared/credits';
+import { estimatePromptTokens, estimatePromptTokensForReservation } from '@morphic/shared/credits';
 import {
   anthropicError,
   anthropicCountTokensRequestSchema,
@@ -24,7 +24,7 @@ import {
   type CompletionFailure,
   type CompletionRefusal,
 } from '../domain/completion';
-import { UpstreamIdleTimeoutError } from '../domain/router';
+import { resolveActivePoolId, UpstreamIdleTimeoutError } from '../domain/router';
 import { idleTimeoutMessage, warnStreamBroke, type StreamBreakReason } from '../domain/stream-break';
 import { clientErrorMessage, IMAGE_UNSUPPORTED, TEMPORARILY_UNAVAILABLE } from '../domain/client-messages';
 import { translateAnthropicRequest } from '../domain/anthropic/request';
@@ -37,6 +37,8 @@ import {
 import { detectAnthropicCapabilities } from '../domain/provider-capabilities';
 import { heartbeatMs, startHeartbeat } from '../domain/stream-finalize';
 import { alertProviderProblem } from '../lib/alert';
+import { readCachedTokensFromUsage, readPromptTokensFromUsage } from '../domain/openai-usage';
+import { buildPoolStickyKey, stickyTextsFromAnthropicRequest } from '../domain/pool-state';
 
 /**
  * Anthropic Messages edge. Translation-first: every candidate is an OpenAI-
@@ -99,6 +101,7 @@ function refusalStatus(
     | 'provider_not_configured'
     | 'provider_unavailable'
     | 'unsupported_capability'
+    | 'prompt_too_long'
     | 'insufficient_credits'
     | 'in_flight_budget_exhausted',
 ) {
@@ -110,6 +113,12 @@ function refusalStatus(
         status: 400 as const,
         type: 'invalid_request_error' as const,
         message: 'unsupported capability',
+      };
+    case 'prompt_too_long':
+      return {
+        status: 400 as const,
+        type: 'invalid_request_error' as const,
+        message: 'prompt is too long for this pool',
       };
     case 'provider_unavailable':
       return { status: 503 as const, type: 'api_error' as const, message: TEMPORARILY_UNAVAILABLE };
@@ -200,20 +209,37 @@ anthropic.post('/messages', async (c) => {
   if (!resolved.ok) return fail(c, 503, 'api_error', 'provider not configured');
 
   const wantsStream = request.stream === true;
+  const translatedForTokens = translateAnthropicRequest(request);
+  const planPromptTokens = estimatePromptTokensForReservation(buildPromptText(translatedForTokens));
 
   try {
+    const stickyPoolId = await resolveActivePoolId(resolved.model);
+    const stickyKey = stickyPoolId
+      ? buildPoolStickyKey({
+          poolId: stickyPoolId,
+          apiKeyId: keyId,
+          sessionId: c.req.raw.headers.get('x-session-id'),
+          ...stickyTextsFromAnthropicRequest(request),
+        })
+      : undefined;
     const result = await startCompletion({
       auth: { requestId, userId, apiKeyId: keyId, app: appFromRequest(c.req.raw.headers) },
       publicModelId: resolved.model,
+      promptTokens: planPromptTokens,
+      requestedMaxTokens: request.max_tokens,
       wantsStream,
       signal: c.req.raw.signal,
+      stickyKey,
       totalTimeoutMs: totalTimeoutMs(),
       ttfbTimeoutMs: ttfbTimeoutMs(),
       requiredCapabilities: detectAnthropicCapabilities(request),
-      prepareBody: (route) => {
+      prepareBody: (route, reservedOutputCap) => {
         const cap = route.maxOutputTokens;
-        const maxTokens =
-          cap != null && cap > 0 ? Math.min(route.contextLength, cap) : route.contextLength;
+        const maxTokens = Math.min(
+          route.contextLength,
+          cap != null && cap > 0 ? cap : Infinity,
+          reservedOutputCap ?? Infinity,
+        );
         return translateAnthropicRequest(request, {
           maxTokens,
           // Only the served entry decides these two behaviours; the mapping
@@ -261,6 +287,7 @@ anthropic.post('/messages', async (c) => {
         mapped.status as ContentfulStatusCode,
         mapped.type,
         result.reason === 'unsupported_capability' ||
+          result.reason === 'prompt_too_long' ||
           result.reason === 'insufficient_credits' ||
           result.reason === 'in_flight_budget_exhausted'
           ? result.message
@@ -274,6 +301,8 @@ anthropic.post('/messages', async (c) => {
       const mapped = failureStatus(result);
       return fail(c, mapped.status as ContentfulStatusCode, mapped.type, mapped.message);
     }
+
+    c.header('X-Morphic-Served-Model', result.route.servedPublicModelId);
 
     if (wantsStream && result.upstream.body) {
       const translator = createAnthropicStreamTranslator({
@@ -320,6 +349,16 @@ anthropic.post('/messages', async (c) => {
             return write(translator.fail('api_error', idleTimeoutMessage(readError.idleMs)));
           }
           return write(translator.fail());
+        };
+        const streamCounts = () => {
+          const usage = translator.state.usage;
+          return {
+            completionTokens:
+              usage?.completion_tokens ??
+              estimatePromptTokens(translator.state.outputText + translator.state.reasoning),
+            promptTokens: readPromptTokensFromUsage(usage) ?? result.promptTokens,
+            cachedTokens: readCachedTokensFromUsage(usage),
+          };
         };
 
         try {
@@ -374,8 +413,17 @@ anthropic.post('/messages', async (c) => {
               await write(translator.fail());
             } else {
               await write(translator.flush());
-              const estimated = estimatePromptTokens(translator.state.outputText);
-              await write(translator.finish(estimated));
+              const counts = streamCounts();
+              const chargeCredits = await result.estimateCharge({
+                promptTokens: counts.promptTokens,
+                completionTokens: counts.completionTokens,
+                cachedTokens: counts.cachedTokens,
+                status: 'success',
+              });
+              const estimated = estimatePromptTokens(
+                translator.state.outputText + translator.state.reasoning,
+              );
+              await write(translator.finish(estimated, chargeCredits));
             }
           }
         } catch {
@@ -396,9 +444,7 @@ anthropic.post('/messages', async (c) => {
           rememberReasoningFromStream(translator.state);
         }
 
-        const usage = translator.state.usage;
-        const completionTokens =
-          usage?.completion_tokens ?? estimatePromptTokens(translator.state.outputText);
+        const { completionTokens, promptTokens, cachedTokens } = streamCounts();
 
         // D8: a disconnect after upstream headers is chargeable (`partial`, even with
         // zero output). An upstream break is chargeable only once tokens were delivered,
@@ -440,12 +486,14 @@ anthropic.post('/messages', async (c) => {
         }
 
         finalizeLater(result.finalize({
-          promptTokens: usage?.prompt_tokens ?? result.promptTokens,
+          promptTokens,
+          cachedTokens,
           completionTokens,
           latencyMs: Date.now() - startedAt,
           status,
           errorType: streamErrorType,
           streamed: true,
+          recordUpstreamCost: status === 'error' && completionTokens > 0,
         }));
       });
     }
@@ -490,13 +538,26 @@ anthropic.post('/messages', async (c) => {
       return fail(c, 500, 'api_error', 'upstream provider error');
     }
 
+    const rawUsage = (upstream as { usage?: unknown }).usage;
+    const promptTokens = readPromptTokensFromUsage(rawUsage) ?? result.promptTokens;
+    const cachedTokens = readCachedTokensFromUsage(rawUsage);
+    const completionTokens = message.usage.output_tokens;
+    const chargeCredits = await result.estimateCharge({
+      promptTokens,
+      completionTokens,
+      cachedTokens,
+      status: 'success',
+    });
+    message.usage.charge_credits = chargeCredits;
     finalizeLater(result.finalize({
-      promptTokens: message.usage.input_tokens,
-      completionTokens: message.usage.output_tokens,
+      promptTokens,
+      cachedTokens,
+      completionTokens,
       latencyMs: Date.now() - startedAt,
       status: 'success',
       streamed: false,
     }));
+    c.header('X-Morphic-Charge', String(chargeCredits));
     return c.json(message);
   } catch (error) {
     console.error('[anthropic] request failed', { requestId, name: (error as Error)?.name ?? 'unknown' });

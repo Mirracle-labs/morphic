@@ -68,15 +68,15 @@ const BILLING_FAQS: BillingFaqItem[] = [
 ];
 
 /** The pass answer quotes the cheapest active pass, so it never names a price or cap we do not sell. */
-function passFaq(packages: BillingPackage[]): BillingFaqItem | null {
+function passFaq(packages: BillingPackage[], idrPerUsd: number): BillingFaqItem | null {
   const pass = packages.filter((p) => p.kind === 'unlimited').sort((a, b) => (a.priceCents ?? 0) - (b.priceCents ?? 0))[0];
   if (!pass) return null;
   const hours = pass.durationHours ?? 24;
   const text = (en: boolean) => {
     const model = pass.modelDisplayName ?? (en ? 'one model' : 'satu model');
     return en
-      ? `A pass (from ${fmtPrice(pass, true)}, or ${fmtPrice(pass, false)} via QRIS) lets you use ${model} without a multiplier for ${fmtDuration(hours, true)} from activation, up to ${fmtTokens(pass.creditAllowance, true)} a day.`
-      : `Pass (mulai ${fmtPrice(pass, false)}) memberi akses ${model} tanpa multiplier selama ${fmtDuration(hours, false)} sejak aktif, maksimal ${fmtTokens(pass.creditAllowance, false)} per hari.`;
+      ? `A pass (from ${fmtPrice(pass, true, idrPerUsd)}, or ${fmtPrice(pass, false, idrPerUsd)} via QRIS) lets you use ${model} without a multiplier for ${fmtDuration(hours, true)} from activation, up to ${fmtTokens(pass.creditAllowance, true)} a day.`
+      : `Pass (mulai ${fmtPrice(pass, false, idrPerUsd)}) memberi akses ${model} tanpa multiplier selama ${fmtDuration(hours, false)} sejak aktif, maksimal ${fmtTokens(pass.creditAllowance, false)} per hari.`;
   };
   return {
     q: { id: 'Bagaimana cara kerja Unlimited Pass?', en: 'How does the Unlimited Pass work?' },
@@ -84,9 +84,9 @@ function passFaq(packages: BillingPackage[]): BillingFaqItem | null {
   };
 }
 
-export default function PricingFaq({ packages = [] }: { packages?: BillingPackage[] }) {
+export default function PricingFaq({ packages = [], idrPerUsd }: { packages?: BillingPackage[]; idrPerUsd: number }) {
   const { locale } = useTranslation();
-  const pass = passFaq(packages);
+  const pass = passFaq(packages, idrPerUsd);
   const faqs = pass ? [...BILLING_FAQS.slice(0, 3), pass, ...BILLING_FAQS.slice(3)] : BILLING_FAQS;
   const [openIndex, setOpenIndex] = useState<number | null>(0);
   const [hovered, setHovered] = useState<number | null>(null);

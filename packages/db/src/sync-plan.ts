@@ -32,9 +32,12 @@ export const SYNC_PLAN: readonly TableSyncSpec[] = [
   { tableName: 'sessions', table: s.sessions, pkProp: 'id', pkCol: s.sessions.id, mode: 'upsert' },
   { tableName: 'two_factor', table: s.twoFactors, pkProp: 'id', pkCol: s.twoFactors.id, mode: 'upsert' },
   { tableName: 'api_keys', table: s.apiKeys, pkProp: 'id', pkCol: s.apiKeys.id, mode: 'upsert' },
+  // models.pool_id references model_pools (restrict), so pools must be upserted first.
+  { tableName: 'model_pools', table: s.modelPools, pkProp: 'id', pkCol: s.modelPools.id, mode: 'upsert' },
   { tableName: 'models', table: s.models, pkProp: 'id', pkCol: s.models.id, mode: 'upsert' },
   { tableName: 'balances', table: s.balances, pkProp: 'userId', pkCol: s.balances.userId, mode: 'upsert' },
   { tableName: 'announcements', table: s.announcements, pkProp: 'id', pkCol: s.announcements.id, mode: 'upsert' },
+  { tableName: 'app_settings', table: s.appSettings, pkProp: 'key', pkCol: s.appSettings.key, mode: 'upsert' },
   {
     tableName: 'admin_audit_log',
     table: s.adminAuditLog,
