@@ -1,11 +1,17 @@
 'use client';
 
 import { useState, useTransition } from 'react';
-import { saveModel, deleteModel } from '@/lib/admin-actions';
+import {
+  saveModel,
+  deleteModel,
+  deactivateModel,
+  getModelDeletePreview,
+} from '@/lib/admin-actions';
+import type { ModelDeletePreview } from '@morphic/db/catalog-delete';
 import { useTranslation } from '@/lib/i18n';
 import { indexText, useTableSearch } from '@/lib/table-search';
 import { MODEL_TIERS } from '@morphic/shared/credits';
-import { AlertTriangle, Check, Edit3, Loader2, Search, Trash2, X } from 'lucide-react';
+import { AlertTriangle, Check, Edit3, Loader2, Power, Search, Trash2, X } from 'lucide-react';
 import { Field, ToastBanner } from './models-forms';
 
 interface Provider { id: string; name: string; }
@@ -272,6 +278,11 @@ export function ModelsTable({ models, providers, canWrite = true }: {
 }) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [selectedModelForDelete, setSelectedModelForDelete] = useState<(ModelRow & { providerId: string }) | null>(null);
+  const [deletePreview, setDeletePreview] = useState<ModelDeletePreview | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [consentPackages, setConsentPackages] = useState(false);
+  const [consentCodes, setConsentCodes] = useState(false);
   const [toastMessage, setToastMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [isPending, startTransition] = useTransition();
   const { t } = useTranslation();
@@ -287,6 +298,55 @@ export function ModelsTable({ models, providers, canWrite = true }: {
     ),
   );
 
+  const openDeleteDialog = (m: ModelRow & { providerId: string }) => {
+    setSelectedModelForDelete(m);
+    setDeletePreview(null);
+    setPreviewError(null);
+    setConsentPackages(false);
+    setConsentCodes(false);
+    setPreviewLoading(true);
+    void getModelDeletePreview(m.id)
+      .then((res) => {
+        if (res.ok) {
+          setDeletePreview(res.preview);
+        } else {
+          setPreviewError(res.message);
+        }
+      })
+      .catch((err: unknown) => {
+        setPreviewError(err instanceof Error ? err.message : t.admin.models.previewErrorFallback);
+      })
+      .finally(() => {
+        setPreviewLoading(false);
+      });
+  };
+
+  const closeDeleteDialog = () => {
+    setSelectedModelForDelete(null);
+    setDeletePreview(null);
+    setPreviewError(null);
+    setConsentPackages(false);
+    setConsentCodes(false);
+  };
+
+  const handleDeactivateModel = () => {
+    if (!selectedModelForDelete) return;
+    startTransition(async () => {
+      try {
+        const fd = new FormData();
+        fd.set('id', selectedModelForDelete.id);
+        const res = await deactivateModel(fd);
+        setToastMessage({ type: res.ok ? 'success' : 'error', text: res.message });
+        if (res.ok) closeDeleteDialog();
+      } catch (err: unknown) {
+        setToastMessage({
+          type: 'error',
+          text: err instanceof Error ? err.message : t.admin.models.deactivateErrorFallback,
+        });
+      }
+    });
+  };
+
   const handleDeleteModel = () => {
     if (!selectedModelForDelete) return;
 
@@ -294,19 +354,27 @@ export function ModelsTable({ models, providers, canWrite = true }: {
       try {
         const fd = new FormData();
         fd.set('id', selectedModelForDelete.id);
+        if (consentPackages) fd.set('deactivatePackages', 'true');
+        if (consentCodes) fd.set('deactivateRedeemCodes', 'true');
         const res = await deleteModel(fd);
-        setToastMessage({ type: res.deleted ? 'success' : 'error', text: res.message });
         if (res.deleted) {
-          setSelectedModelForDelete(null);
+          setToastMessage({ type: 'success', text: res.message });
+          closeDeleteDialog();
+        } else {
+          if (res.preview) setDeletePreview(res.preview);
+          setPreviewError(res.message);
         }
       } catch (err: unknown) {
-        setToastMessage({
-          type: 'error',
-          text: err instanceof Error ? err.message : 'Gagal menghapus model.',
-        });
+        setPreviewError(err instanceof Error ? err.message : t.admin.models.deleteErrorFallback);
       }
     });
   };
+
+  const needsPackageConsent = (deletePreview?.activePackages.length ?? 0) > 0;
+  const needsCodeConsent = (deletePreview?.activeRedeemCodes.length ?? 0) > 0;
+  const consentsSatisfied =
+    (!needsPackageConsent || consentPackages) && (!needsCodeConsent || consentCodes);
+  const canConfirmDelete = Boolean(deletePreview?.canDelete && consentsSatisfied && !previewLoading && !isPending);
 
   return (
     <>
@@ -420,7 +488,7 @@ export function ModelsTable({ models, providers, canWrite = true }: {
                           </button>
                           <button
                             type="button"
-                            onClick={() => setSelectedModelForDelete(m)}
+                            onClick={() => openDeleteDialog(m)}
                             className="inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded-lg border border-red-200 bg-red-50/50 hover:bg-red-50 text-red-600 hover:text-red-700 font-medium transition-colors cursor-pointer shadow-2xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
                             aria-label={`${t.admin.models.deleteBtn} ${m.displayName}`}
                           >
@@ -445,70 +513,291 @@ export function ModelsTable({ models, providers, canWrite = true }: {
         </div>
       </div>
 
-      {/* Delete Confirmation Modal */}
+      {/* Delete Confirmation Modal with Impact Preview */}
       {selectedModelForDelete && (
         <div
           onClick={(e) => {
-            if (e.target === e.currentTarget && !isPending) setSelectedModelForDelete(null);
+            if (e.target === e.currentTarget && !isPending) closeDeleteDialog();
           }}
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs animate-in fade-in duration-150"
         >
           <div
             role="dialog"
             aria-modal="true"
-            className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl border border-red-200 space-y-4 animate-in zoom-in-95 duration-150"
+            className="w-full max-w-lg max-h-[85vh] overflow-y-auto rounded-3xl bg-white p-6 shadow-2xl border border-neutral-200 space-y-4 animate-in zoom-in-95 duration-150"
           >
-            <div className="flex items-center gap-3 text-red-600">
-              <div className="w-10 h-10 rounded-2xl bg-red-50 border border-red-200 flex items-center justify-center shrink-0">
-                <AlertTriangle className="h-5 w-5 text-red-600" />
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-red-50 border border-red-200 flex items-center justify-center shrink-0">
+                  <AlertTriangle className="h-5 w-5 text-red-600" />
+                </div>
+                <div>
+                  <h4 className="text-base font-bold text-neutral-950 font-heading">
+                    {t.admin.models.deleteModelTitle}
+                  </h4>
+                  <p className="text-xs text-neutral-500 font-mono">
+                    {selectedModelForDelete.displayName} ({selectedModelForDelete.publicModelId})
+                  </p>
+                </div>
               </div>
-              <div>
-                <h4 className="text-base font-bold text-neutral-950 font-heading">
-                  {t.admin.models.deleteModelTitle || 'Hapus Model AI'}
-                </h4>
-                <p className="text-xs text-neutral-500 font-mono">
-                  {selectedModelForDelete.displayName} ({selectedModelForDelete.publicModelId})
-                </p>
-              </div>
-            </div>
-
-            <div className="p-3.5 rounded-2xl bg-red-50/70 border border-red-200/80 text-xs text-red-900 leading-relaxed space-y-1.5">
-              <p>
-                {t.admin.models.confirmDelete || 'Apakah Anda yakin ingin menghapus model ini?'}
-              </p>
-              <ul className="list-disc list-inside text-[11px] text-red-800 space-y-0.5">
-                <li>Model <strong>{selectedModelForDelete.publicModelId}</strong> {t.admin.models.deleteModelApiNotice}</li>
-                <li>{t.admin.models.deleteModelWarning}</li>
-              </ul>
-            </div>
-
-            <div className="flex items-center justify-end gap-2.5 pt-2">
               <button
                 type="button"
-                onClick={() => setSelectedModelForDelete(null)}
+                onClick={closeDeleteDialog}
                 disabled={isPending}
-                className="px-4 py-2 rounded-xl text-xs font-semibold text-neutral-700 hover:bg-neutral-100 transition cursor-pointer"
+                className="p-1.5 rounded-lg text-neutral-400 hover:text-neutral-900 hover:bg-neutral-100 cursor-pointer disabled:opacity-50"
+                aria-label={t.admin.models.cancelBtn}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {previewLoading ? (
+              <div className="py-8 flex items-center justify-center gap-2 text-xs text-neutral-500 font-mono">
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>{t.admin.models.loadingPreview}</span>
+              </div>
+            ) : (
+              <>
+                {previewError && (
+                  <div className="p-3 rounded-2xl bg-red-50 border border-red-200 text-xs text-red-900">
+                    {previewError}
+                  </div>
+                )}
+
+                {deletePreview && (
+                  <div className="space-y-3">
+                    {/* Impact summary */}
+                    <div className="p-3.5 rounded-2xl bg-neutral-50 border border-neutral-200/80 space-y-2">
+                      <div className="text-[11px] font-mono font-semibold uppercase tracking-wider text-neutral-500">
+                        {t.admin.models.impactSummaryTitle}
+                      </div>
+                      <dl className="grid grid-cols-3 gap-2 text-xs">
+                        <div className="p-2 rounded-xl bg-white border border-neutral-200/70">
+                          <dt className="text-[11px] text-neutral-500">{t.admin.models.poolEntriesLabel}</dt>
+                          <dd className="font-mono font-bold text-neutral-950 mt-0.5 tabular-nums">
+                            {deletePreview.poolEntryCount}
+                          </dd>
+                        </div>
+                        <div className="p-2 rounded-xl bg-white border border-neutral-200/70">
+                          <dt className="text-[11px] text-neutral-500">{t.admin.models.activePackagesLabel}</dt>
+                          <dd className="font-mono font-bold text-neutral-950 mt-0.5 tabular-nums">
+                            {deletePreview.activePackages.length}
+                          </dd>
+                        </div>
+                        <div className="p-2 rounded-xl bg-white border border-neutral-200/70">
+                          <dt className="text-[11px] text-neutral-500">{t.admin.models.activeRedeemCodesLabel}</dt>
+                          <dd className="font-mono font-bold text-neutral-950 mt-0.5 tabular-nums">
+                            {deletePreview.activeRedeemCodes.length}
+                          </dd>
+                        </div>
+                      </dl>
+                      <p className="text-[11px] text-neutral-500 leading-relaxed">
+                        {t.admin.models.historyPreservedNotice}
+                      </p>
+                    </div>
+
+                    {/* Replacement alias warning */}
+                    {deletePreview.replacementReferencers.length > 0 && (
+                      <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200/90 text-xs text-amber-950 space-y-1">
+                        <div className="font-semibold">{t.admin.models.replacementWarningTitle}</div>
+                        <ul className="list-disc list-inside font-mono text-[11px] text-amber-900">
+                          {deletePreview.replacementReferencers.map((ref) => (
+                            <li key={ref.id}>{ref.publicModelId} ({ref.displayName})</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    {/* Blockers */}
+                    {!deletePreview.canDelete ? (
+                      <div className="p-3.5 rounded-2xl bg-red-50 border border-red-200 text-xs text-red-900 space-y-2">
+                        <div className="font-bold">{t.admin.models.blockersTitle}</div>
+                        <ul className="list-disc list-inside text-[11px] space-y-0.5">
+                          {deletePreview.blockers.activeEntitlements > 0 && (
+                            <li>
+                              <strong className="font-mono">{deletePreview.blockers.activeEntitlements}</strong>{' '}
+                              {t.admin.models.blockerEntitlements}
+                            </li>
+                          )}
+                          {deletePreview.blockers.activeReservations > 0 && (
+                            <li>
+                              <strong className="font-mono">{deletePreview.blockers.activeReservations}</strong>{' '}
+                              {t.admin.models.blockerReservations}
+                            </li>
+                          )}
+                          {deletePreview.blockers.openPayments > 0 && (
+                            <li>
+                              <strong className="font-mono">{deletePreview.blockers.openPayments}</strong>{' '}
+                              {t.admin.models.blockerOpenPayments}
+                            </li>
+                          )}
+                          {deletePreview.blockers.unredeemedGiftCards > 0 && (
+                            <li>
+                              <strong className="font-mono">{deletePreview.blockers.unredeemedGiftCards}</strong>{' '}
+                              {t.admin.models.blockerGiftCards}
+                            </li>
+                          )}
+                        </ul>
+                        <p className="text-[11px] text-red-800">{t.admin.models.blockerHint}</p>
+                      </div>
+                    ) : (
+                      <>
+                        {deletePreview.hasHistory && (
+                          <div className="p-3 rounded-2xl bg-neutral-100/80 border border-neutral-200 text-[11px] text-neutral-700">
+                            {t.admin.models.usedModelHint}
+                          </div>
+                        )}
+
+                        {(needsPackageConsent || needsCodeConsent) && (
+                          <div className="p-3.5 rounded-2xl bg-amber-50/70 border border-amber-200/90 space-y-2.5 text-xs text-neutral-900">
+                            <div className="text-[11px] font-mono font-semibold uppercase tracking-wider text-amber-900">
+                              {t.admin.models.consentTitle}
+                            </div>
+                            {needsPackageConsent && (
+                              <label className="flex items-start gap-2.5 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={consentPackages}
+                                  onChange={(e) => setConsentPackages(e.target.checked)}
+                                  className="mt-0.5 rounded border-neutral-300 text-neutral-950 focus:ring-neutral-950"
+                                />
+                                <span>
+                                  <span className="font-medium">
+                                    {t.admin.models.consentDeactivatePackages.replace(
+                                      '{n}',
+                                      String(deletePreview.activePackages.length),
+                                    )}
+                                  </span>
+                                  <span className="block text-[11px] font-mono text-neutral-600 mt-0.5">
+                                    {deletePreview.activePackages.map((p) => p.name).join(', ')}
+                                  </span>
+                                </span>
+                              </label>
+                            )}
+                            {needsCodeConsent && (
+                              <label className="flex items-start gap-2.5 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={consentCodes}
+                                  onChange={(e) => setConsentCodes(e.target.checked)}
+                                  className="mt-0.5 rounded border-neutral-300 text-neutral-950 focus:ring-neutral-950"
+                                />
+                                <span>
+                                  <span className="font-medium">
+                                    {t.admin.models.consentDeactivateCodes.replace(
+                                      '{n}',
+                                      String(deletePreview.activeRedeemCodes.length),
+                                    )}
+                                  </span>
+                                  <span className="block text-[11px] font-mono text-neutral-600 mt-0.5">
+                                    {deletePreview.activeRedeemCodes
+                                      .slice(0, 5)
+                                      .map((c) => c.code)
+                                      .join(', ')}
+                                    {deletePreview.activeRedeemCodes.length > 5
+                                      ? ` +${deletePreview.activeRedeemCodes.length - 5}`
+                                      : ''}
+                                  </span>
+                                </span>
+                              </label>
+                            )}
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-neutral-100">
+              <button
+                type="button"
+                onClick={closeDeleteDialog}
+                disabled={isPending}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-neutral-700 hover:bg-neutral-100 transition cursor-pointer disabled:opacity-50"
               >
                 {t.admin.models.cancelBtn}
               </button>
-              <button
-                type="button"
-                onClick={handleDeleteModel}
-                disabled={isPending}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold transition shadow-xs cursor-pointer disabled:opacity-50"
-              >
-                {isPending ? (
-                  <>
+
+              {deletePreview && !deletePreview.canDelete ? (
+                <button
+                  type="button"
+                  onClick={handleDeactivateModel}
+                  disabled={isPending || deletePreview.model.status === 'inactive'}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-neutral-950 hover:bg-neutral-800 text-white text-xs font-bold transition shadow-xs cursor-pointer disabled:opacity-50"
+                >
+                  {isPending ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>{t.admin.models.processingBtn}</span>
-                  </>
-                ) : (
+                  ) : (
+                    <Power className="w-3.5 h-3.5" />
+                  )}
+                  <span>{t.admin.models.deactivateBtn}</span>
+                </button>
+              ) : deletePreview && deletePreview.hasHistory ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleDeleteModel}
+                    disabled={!canConfirmDelete}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-red-200 bg-red-50/60 hover:bg-red-100 text-red-700 text-xs font-semibold transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    {isPending ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Trash2 className="w-3.5 h-3.5" />
+                    )}
+                    <span>{t.admin.models.deletePermanentBtn}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDeactivateModel}
+                    disabled={isPending || deletePreview.model.status === 'inactive'}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-neutral-950 hover:bg-neutral-800 text-white text-xs font-bold transition shadow-xs cursor-pointer disabled:opacity-50"
+                  >
+                    {isPending ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Power className="w-3.5 h-3.5" />
+                    )}
+                    <span>{t.admin.models.deactivateBtn}</span>
+                  </button>
+                </>
+              ) : (
+                deletePreview && (
                   <>
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>{t.admin.models.deleteBtn}</span>
+                    {deletePreview.model.status !== 'inactive' && (
+                      <button
+                        type="button"
+                        onClick={handleDeactivateModel}
+                        disabled={isPending}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-100 text-neutral-800 text-xs font-semibold transition cursor-pointer disabled:opacity-50"
+                      >
+                        <Power className="w-3.5 h-3.5" />
+                        <span>{t.admin.models.deactivateBtn}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleDeleteModel}
+                      disabled={!canConfirmDelete}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold transition shadow-xs cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      {isPending ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>{t.admin.models.processingBtn}</span>
+                        </>
+                      ) : (
+                        <>
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>{t.admin.models.deletePermanentBtn}</span>
+                        </>
+                      )}
+                    </button>
                   </>
-                )}
-              </button>
+                )
+              )}
             </div>
           </div>
         </div>

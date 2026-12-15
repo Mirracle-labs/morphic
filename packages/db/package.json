@@ -9,6 +9,7 @@
     ".": "./src/index.ts",
     "./schema": "./src/schema.ts",
     "./billing": "./src/billing.ts",
+    "./catalog-delete": "./src/catalog-delete.ts",
     "./parity": "./src/parity.ts",
     "./sync": "./src/sync.ts"
   },

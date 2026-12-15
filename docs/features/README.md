@@ -5,6 +5,7 @@ One document per `apps/api` feature. Read it before changing that feature.
 | Feature | Document |
 |---|---|
 | Redeem codes | [redeem.md](redeem.md) |
+| Catalog model and provider deletion | [catalog-delete.md](catalog-delete.md) |
 
 ## Writing a feature document
 
