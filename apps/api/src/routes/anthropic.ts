@@ -24,6 +24,8 @@ import {
   type CompletionFailure,
   type CompletionRefusal,
 } from '../domain/completion';
+import { UpstreamIdleTimeoutError } from '../domain/router';
+import { idleTimeoutMessage, warnStreamBroke, type StreamBreakReason } from '../domain/stream-break';
 import { translateAnthropicRequest } from '../domain/anthropic/request';
 import { translateAnthropicResponse } from '../domain/anthropic/response';
 import { createAnthropicStreamTranslator } from '../domain/anthropic/stream';
@@ -307,12 +309,14 @@ anthropic.post('/messages', async (c) => {
           if (stream.aborted) clientGone = true;
           heartbeat.touch();
         };
-        const writeStreamFailure = (refusal: CompletionRefusal | null) =>
-          write(
-            refusal
-              ? translator.fail('invalid_request_error', refusal.message)
-              : translator.fail(),
-          );
+        let readError: unknown = null;
+        const writeStreamFailure = (refusal: CompletionRefusal | null) => {
+          if (refusal) return write(translator.fail('invalid_request_error', refusal.message));
+          if (readError instanceof UpstreamIdleTimeoutError) {
+            return write(translator.fail('api_error', idleTimeoutMessage(readError.idleMs)));
+          }
+          return write(translator.fail());
+        };
 
         try {
           await write(translator.start());
@@ -325,11 +329,14 @@ anthropic.post('/messages', async (c) => {
             let read: ReadableStreamReadResult<Uint8Array>;
             try {
               read = await reader.read();
-            } catch {
+            } catch (error) {
               // An aborted upstream fetch is usually the client's abort racing through
               // AbortSignal.any; distinguish it from an upstream that actually broke.
               if (c.req.raw.signal.aborted || stream.aborted) clientGone = true;
-              else upstreamBroke = true;
+              else {
+                upstreamBroke = true;
+                readError = error;
+              }
               break;
             }
             if (read.done) break;
@@ -406,9 +413,25 @@ anthropic.post('/messages', async (c) => {
           const chargePartial =
             completionTokens > 0 && process.env.PARTIAL_BILLING_UPSTREAM_BREAK !== 'refund';
           status = chargePartial ? 'partial' : 'error';
-          streamErrorType = 'stream_disconnected';
+          streamErrorType = readError instanceof UpstreamIdleTimeoutError ? 'stream_idle_timeout' : 'stream_disconnected';
         } else {
           status = 'success';
+        }
+
+        const idleMs = readError instanceof UpstreamIdleTimeoutError ? readError.idleMs : undefined;
+        let breakReason: StreamBreakReason | null = null;
+        if (clientGone || reserveRefusal) breakReason = null;
+        else if (upstreamErrorPayload) breakReason = 'error_payload';
+        else if (upstreamBroke) breakReason = idleMs === undefined ? 'disconnected' : 'idle_timeout';
+        if (breakReason) {
+          warnStreamBroke({
+            requestId,
+            model: resolved.model,
+            provider: result.route.providerName,
+            reason: breakReason,
+            idleMs,
+            outputTokens: completionTokens,
+          });
         }
 
         finalizeLater(result.finalize({

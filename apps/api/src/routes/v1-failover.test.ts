@@ -837,6 +837,85 @@ test('stream: a live stream may outlast the total timeout; only an idle one is c
   }
 });
 
+test('stream idle timeout returns a provider timeout for chat and Responses and logs safe metadata once', async () => {
+  const previousIdleTimeout = process.env.UPSTREAM_STREAM_IDLE_TIMEOUT_MS;
+  process.env.UPSTREAM_STREAM_IDLE_TIMEOUT_MS = '200';
+  const prompt = 'private prompt sentinel';
+  const upstreamText = 'private upstream sentinel';
+  const upstream = await startMockUpstream(async (_req, res) => {
+    openSse(res);
+    writeSse(res, contentChunk(upstreamText));
+    await new Promise<void>((resolve) => res.once('close', resolve));
+  });
+  const provider = await mkProvider(upstream.baseUrl);
+  const model = await mkModel(provider.id);
+  const { user, rawKey } = await mkUser();
+  const warnings: unknown[][] = [];
+  const originalWarn = console.warn;
+  console.warn = (...args: unknown[]) => warnings.push(args);
+  const requestIds: string[] = [];
+
+  try {
+    await withUpstream(upstream, async () => {
+      for (const [label, request] of [
+        [
+          'chat',
+          () =>
+            chat(rawKey, {
+              model: model.publicModelId,
+              messages: [{ role: 'user', content: prompt }],
+              stream: true,
+            }),
+        ],
+        [
+          'responses',
+          () => responses(rawKey, { model: model.publicModelId, input: prompt, stream: true }),
+        ],
+      ] as const) {
+        const response = await request();
+        assert.equal(response.status, 200, `${label} status`);
+        requestIds.push(response.headers.get('x-request-id') ?? '');
+        const text = await response.text();
+        assert.match(text, /The model sent no data for 0\.2 seconds, so the response was cut\. Retry, or ask for a smaller output\./);
+        assert.match(text, /provider_timeout/);
+        if (label === 'chat') {
+          assert.match(text, /"type":"server_error"/);
+        } else {
+          assert.match(text, /event: response\.failed/);
+          assert.doesNotMatch(text, /event: response\.completed/);
+        }
+      }
+
+      await drainSettlements();
+      const requestLogs = await requestLogsFor(user.id, 2);
+      assert.ok(requestLogs.every((log) => log.status === 'partial'));
+      assert.ok(requestLogs.every((log) => log.errorType === 'stream_idle_timeout'));
+    });
+  } finally {
+    console.warn = originalWarn;
+    if (previousIdleTimeout === undefined) delete process.env.UPSTREAM_STREAM_IDLE_TIMEOUT_MS;
+    else process.env.UPSTREAM_STREAM_IDLE_TIMEOUT_MS = previousIdleTimeout;
+  }
+
+  const streamWarnings = warnings.filter((args) => args[0] === '[gateway] upstream stream broke');
+  assert.equal(streamWarnings.length, 2, 'chat and Responses each log one broken stream');
+  for (const [index, [label, data]] of streamWarnings.entries()) {
+    assert.equal(label, '[gateway] upstream stream broke');
+    assert.deepEqual(data, {
+      requestId: requestIds[index],
+      model: model.publicModelId,
+      provider: provider.name,
+      reason: 'idle_timeout',
+      idleMs: 200,
+      outputTokens: Math.ceil(upstreamText.length / 4),
+    });
+    const serialized = JSON.stringify(data);
+    for (const sensitive of [rawKey, prompt, upstreamText, 'sk-test']) {
+      assert.equal(serialized.includes(sensitive), false, `${sensitive} must not appear in the warning`);
+    }
+  }
+});
+
 test('1E: non-streaming requests ignore the TTFB budget and only use the total timeout', async () => {
   process.env.UPSTREAM_TTFB_TIMEOUT_MS = '10';
   process.env.UPSTREAM_TOTAL_TIMEOUT_MS = '5000';
@@ -1077,6 +1156,8 @@ test('1E: a stream that breaks after the first byte does not fail over', async (
       assert.equal(res.status, 200);
       const text = await res.text();
       assert.ok(text.includes('ok'), 'the first chunk was delivered');
+      assert.match(text, /"message":"upstream provider error"/);
+      assert.doesNotMatch(text, /provider_timeout/);
     });
   } finally {
     await upstream.close().catch(() => {});

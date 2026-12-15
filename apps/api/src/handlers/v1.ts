@@ -4,7 +4,8 @@ import { streamSSE } from 'hono/streaming';
 import { chatCompletionRequestSchema } from '@morphic/shared/types';
 import { estimatePromptTokens } from '@morphic/shared/credits';
 import { finalizeLater, startCompletion, retryAfterSeconds, type CompletionRefusal } from '../domain/completion';
-import { routableModelIds } from '../domain/router';
+import { routableModelIds, UpstreamIdleTimeoutError } from '../domain/router';
+import { idleTimeoutMessage, warnStreamBroke, type StreamBreakReason } from '../domain/stream-break';
 import { logRequest } from '../middleware/logger';
 import { appFromRequest } from '../lib/app-attribution';
 import { normalizeRequest } from '../domain/normalize';
@@ -483,20 +484,19 @@ export async function handleChatCompletions(c: Context): Promise<Response> {
         if (stream.aborted) clientGone = true;
         heartbeat.touch();
       };
-      const writeStreamFailure = (refusal: CompletionRefusal | null) =>
-        writeUpstream(
-          finalizer.fail(
-            refusal
-              ? {
-                  error: {
-                    message: refusal.message,
-                    type: 'insufficient_credits',
-                    code: refusal.reason,
-                  },
-                }
-              : undefined,
-          ),
-        );
+      let readError: unknown = null;
+      const writeStreamFailure = (refusal: CompletionRefusal | null) => {
+        if (refusal) {
+          return writeUpstream(
+            finalizer.fail({ error: { message: refusal.message, type: 'insufficient_credits', code: refusal.reason } }),
+          );
+        }
+        if (readError instanceof UpstreamIdleTimeoutError) {
+          const message = idleTimeoutMessage(readError.idleMs);
+          return writeUpstream(finalizer.fail({ error: { message, type: 'server_error', code: 'provider_timeout' } }));
+        }
+        return writeUpstream(finalizer.fail());
+      };
       const billing: {
         usage: { prompt_tokens?: number; completion_tokens?: number } | null;
         lastKnownCompletionTokens: number;
@@ -540,11 +540,14 @@ export async function handleChatCompletions(c: Context): Promise<Response> {
           let read: ReadableStreamReadResult<Uint8Array>;
           try {
             read = await reader.read();
-          } catch {
+          } catch (error) {
             // An aborted upstream fetch is usually the client's abort racing through
             // AbortSignal.any; distinguish it from an upstream that actually broke.
             if (c.req.raw.signal.aborted || stream.aborted) clientGone = true;
-            else upstreamBroke = true;
+            else {
+              upstreamBroke = true;
+              readError = error;
+            }
             break;
           }
           if (read.done) break;
@@ -570,7 +573,7 @@ export async function handleChatCompletions(c: Context): Promise<Response> {
             if (ending) await writeUpstream(ending);
           } else if (upstreamBroke || validChunks === 0) {
             // Sanitized error chunk, then [DONE]; never forward upstream text.
-            reserveRefusal = upstreamBroke ? await result.reserveRefusal() : null;
+            reserveRefusal = await result.reserveRefusal();
             await writeStreamFailure(reserveRefusal);
           } else {
             // Guarantee a terminator for OpenAI clients.
@@ -617,12 +620,29 @@ export async function handleChatCompletions(c: Context): Promise<Response> {
       } else if (upstreamBroke) {
         const chargePartial = completionT > 0 && process.env.PARTIAL_BILLING_UPSTREAM_BREAK !== 'refund';
         status = chargePartial ? 'partial' : 'error';
-        streamErrorType = 'stream_disconnected';
+        streamErrorType = readError instanceof UpstreamIdleTimeoutError ? 'stream_idle_timeout' : 'stream_disconnected';
       } else if (validChunks === 0) {
         status = 'error';
         streamErrorType = 'invalid_upstream_response';
       } else {
         status = 'success';
+      }
+
+      const idleMs = readError instanceof UpstreamIdleTimeoutError ? readError.idleMs : undefined;
+      let breakReason: StreamBreakReason | null = null;
+      if (clientGone || reserveRefusal) breakReason = null;
+      else if (errorPayloadSeen) breakReason = 'error_payload';
+      else if (upstreamBroke) breakReason = idleMs === undefined ? 'disconnected' : 'idle_timeout';
+      else if (validChunks === 0) breakReason = 'empty_stream';
+      if (breakReason) {
+        warnStreamBroke({
+          requestId,
+          model: body.model,
+          provider: result.route.providerName,
+          reason: breakReason,
+          idleMs,
+          outputTokens: completionT,
+        });
       }
 
       finalizeLater(result.finalize({

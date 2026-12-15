@@ -655,6 +655,8 @@ test('Phase3: an upstream cut mid-stream is partial by default and error when re
     assert.equal(firstRes.status, 200);
     const firstText = await firstRes.text();
     assert.ok(firstText.includes('ok'), 'the delivered chunk reached the client');
+    assert.match(firstText, /upstream provider error/);
+    assert.doesNotMatch(firstText, /provider_timeout/);
     assert.equal(firstText.includes('message_stop'), false, 'a broken stream does not complete');
 
     const partial = await usageRow(first.user.id);
@@ -830,3 +832,65 @@ function streamAndMaybeAbort({
     req.end(JSON.stringify(body));
   });
 }
+
+test('Phase3: idle upstream stream returns api_error and logs only safe break metadata', async () => {
+  const previousIdleTimeout = process.env.UPSTREAM_STREAM_IDLE_TIMEOUT_MS;
+  const previousDefaultModel = process.env.ANTHROPIC_DEFAULT_MODEL;
+  process.env.UPSTREAM_STREAM_IDLE_TIMEOUT_MS = '200';
+  const prompt = 'private Anthropic prompt';
+  const upstreamText = 'private Anthropic upstream';
+  const upstream = await startMockUpstream(async (_req, res) => {
+    openSse(res);
+    writeSse(res, contentChunk(upstreamText));
+    await new Promise<void>((resolve) => res.once('close', resolve));
+  });
+  const provider = await mkProvider(upstream.baseUrl);
+  const model = await mkModel(provider.id);
+  process.env.ANTHROPIC_DEFAULT_MODEL = model.publicModelId;
+  const { user, rawKey } = await mkUser();
+  const warnings: unknown[][] = [];
+  const originalWarn = console.warn;
+  console.warn = (...args: unknown[]) => warnings.push(args);
+
+  try {
+    await withUpstream(upstream, async () => {
+      const response = await messages(rawKey, {
+        model: 'claude-sonnet-4-5',
+        max_tokens: 50,
+        stream: true,
+        messages: [{ role: 'user', content: prompt }],
+      });
+      assert.equal(response.status, 200);
+      const text = await response.text();
+      assert.match(text, /The model sent no data for 0\.2 seconds, so the response was cut\. Retry, or ask for a smaller output\./);
+      assert.match(text, /api_error/);
+
+      await drainSettlements();
+      const log = await requestLogFor(user.id);
+      assert.equal(log.status, 'partial');
+      assert.equal(log.errorType, 'stream_idle_timeout');
+
+      const requestId = response.headers.get('x-request-id');
+      const streamWarnings = warnings.filter((args) => args[0] === '[gateway] upstream stream broke');
+      assert.equal(streamWarnings.length, 1);
+      assert.deepEqual(streamWarnings[0]?.[1], {
+        requestId,
+        model: model.publicModelId,
+        provider: provider.name,
+        reason: 'idle_timeout',
+        idleMs: 200,
+        outputTokens: Math.ceil(upstreamText.length / 4),
+      });
+      const serialized = JSON.stringify(streamWarnings[0]?.[1]);
+      for (const sensitive of [rawKey, prompt, upstreamText, 'sk-test']) {
+        assert.equal(serialized.includes(sensitive), false, `${sensitive} must not appear in the warning`);
+      }
+    });
+  } finally {
+    console.warn = originalWarn;
+    if (previousIdleTimeout === undefined) delete process.env.UPSTREAM_STREAM_IDLE_TIMEOUT_MS;
+    else process.env.UPSTREAM_STREAM_IDLE_TIMEOUT_MS = previousIdleTimeout;
+    if (previousDefaultModel === undefined) delete process.env.ANTHROPIC_DEFAULT_MODEL;
+    else process.env.ANTHROPIC_DEFAULT_MODEL = previousDefaultModel;
+  }
+});

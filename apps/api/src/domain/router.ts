@@ -882,6 +882,14 @@ export class OpenAiCompatibleAdapter {
 
 const DEFAULT_UPSTREAM_STREAM_IDLE_TIMEOUT_MS = 60_000;
 
+/** The provider stopped sending on an open stream for longer than the idle budget. */
+export class UpstreamIdleTimeoutError extends Error {
+  constructor(readonly idleMs: number) {
+    super('upstream stream idle timeout');
+    this.name = 'TimeoutError';
+  }
+}
+
 /** Longest silence allowed between two chunks of a streamed upstream body: UPSTREAM_STREAM_IDLE_TIMEOUT_MS, else 60 s. */
 export function resolveUpstreamStreamIdleTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
   const value = Number(env.UPSTREAM_STREAM_IDLE_TIMEOUT_MS);
@@ -895,18 +903,24 @@ export function resolveUpstreamStreamIdleTimeoutMs(env: NodeJS.ProcessEnv = proc
 function withIdleAbort(res: Response, controller: AbortController, idleMs: number): Response {
   if (!res.body) return res;
   const reader = res.body.getReader();
+  let idleError: UpstreamIdleTimeoutError | null = null;
   const body = new ReadableStream<Uint8Array>({
     async pull(out) {
-      const timer = setTimeout(
-        () => controller.abort(new DOMException('upstream stream idle timeout', 'TimeoutError')),
-        idleMs,
-      );
+      const timer = setTimeout(() => {
+        // Fail the consumer here: aborting the fetch alone can surface as a clean end or a bare abort.
+        idleError = new UpstreamIdleTimeoutError(idleMs);
+        out.error(idleError);
+        controller.abort(idleError);
+        void reader.cancel(idleError).catch(() => {});
+      }, idleMs);
+      timer.unref?.();
       try {
         const { done, value } = await reader.read();
+        if (idleError) return;
         if (done) out.close();
         else out.enqueue(value);
       } catch (error) {
-        out.error(error);
+        out.error(idleError ?? error);
       } finally {
         clearTimeout(timer);
       }

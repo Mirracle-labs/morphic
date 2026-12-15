@@ -44,7 +44,7 @@ Paths are under `apps/api/src/`.
 
 With `NORMALIZE_OPENAI` on: missing or `null` content becomes `""`, a text-only part array becomes a string, `developer` becomes `system`, an empty `tool_calls` is dropped, and tool calls and results are repaired into pairs. `n` and `best_of` other than 1 are refused. When both output caps are sent, the smaller applies to both.
 
-A stream always ends with `data: [DONE]` and sends `: keepalive` while idle. An upstream break is a generic error chunk; a speculative reserve refusal aborts upstream and sends the corresponding billing code and message. A normal upstream completion before a late reserve refusal keeps the existing response behavior.
+A stream always ends with `data: [DONE]` and sends `: keepalive` while idle. An upstream that sends nothing for `UPSTREAM_STREAM_IDLE_TIMEOUT_MS` (60 s) ends the stream with code `provider_timeout` and a message naming the limit; any other break is a generic error chunk. Every break is logged once as `[gateway] upstream stream broke` (metadata only) and an idle one is recorded as `stream_idle_timeout`; a speculative reserve refusal aborts upstream and sends the corresponding billing code and message. A normal upstream completion before a late reserve refusal keeps the existing response behavior.
 
 `/v1/responses` translates chat error chunks into `response.failed`, preserving their code and message. It must not emit `response.completed` after an error chunk.
 
@@ -66,7 +66,7 @@ Consecutive turns of one role are merged, and `max_tokens` is clamped to the ser
 - Model: every id starting with `claude` or containing `sonnet` resolves to `ANTHROPIC_DEFAULT_MODEL`; unset gives `503`. `/v1/models` lists the alias `claude-sonnet-4-5`.
 - `count_tokens` is computed locally (characters / 4) and never calls a provider.
 - Stop reason: any tool call gives `tool_use`, `length` gives `max_tokens`, otherwise `end_turn`.
-- Stream: `message_start`, then content blocks, `message_delta`, `message_stop`. Text streams as it arrives; tool calls are sent at the end. Reasoning is not forwarded. Idle heartbeat is `: ping`, failure is `event: error`, and there is no `[DONE]`. Billing reserve refusals use `invalid_request_error`; upstream failures remain `api_error`.
+- Stream: `message_start`, then content blocks, `message_delta`, `message_stop`. Text streams as it arrives; tool calls are sent at the end. Reasoning is not forwarded. Idle heartbeat is `: ping`, failure is `event: error`, and there is no `[DONE]`. Billing reserve refusals use `invalid_request_error`; upstream failures remain `api_error`, and an idle upstream carries the same message as on chat completions.
 - Upstream errors: 400 and 422 give `invalid_request_error`, 401 `authentication_error`, 429 `rate_limit_error`, 503 and 529 `overloaded_error` (529), everything else `api_error` (500).
 
 ## Capability matrix

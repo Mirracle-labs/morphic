@@ -64,6 +64,10 @@ OpenAI-compatible endpoints and `/v1/responses` return `type: "insufficient_cred
 
 When only a model's pass allowance is held, the message omits credit amounts: `Your other requests are using this pass's remaining allowance. Retry when they finish.` A message may add `You can also lower the output token limit.` when the free credit budget can cover the prompt and at least one output token, except when the held response omits an apparent sufficient balance. `/v1/messages` uses Anthropic's `invalid_request_error` type with the same billing message and `Retry-After` behavior.
 
+### Errors inside a stream
+
+A stream that has already started keeps status `200` and reports the failure as an error event. When the provider sends nothing for longer than the idle limit (60 seconds by default), the message is `The model sent no data for {N} seconds, so the response was cut. Retry, or ask for a smaller output.`, with code `provider_timeout` on the OpenAI-compatible endpoints and `/v1/responses`, and type `api_error` on `/v1/messages`. Any other provider break reads `upstream provider error`.
+
 ---
 
 ## 1. Inference API (OpenAI Compatible)
