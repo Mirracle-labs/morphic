@@ -1,5 +1,6 @@
 import { reserve, settle, InsufficientCreditsError, type Reservation } from '@morphic/db/billing';
-import { IMAGE_UNSUPPORTED } from './client-messages';
+import { IMAGE_NOTICE } from './client-messages';
+import { lastMessageHasImage, stripImages } from './images';
 import { estimatePromptTokens, estimatePromptTokensForReservation } from '@morphic/shared/credits';
 import {
   createRoutePlan,
@@ -144,6 +145,8 @@ export interface CompletionSuccess {
   sanitized: { json: Record<string, unknown>; body: string } | null;
   /** Every attempt, in order, for Pooling 1F observability. */
   attempts: CompletionAttempt[];
+  /** A sentence to put in front of the answer: the user just sent an image this model did not get. */
+  notice: string | null;
   /** Resolves to a billing refusal only when speculative reservation was denied. */
   reserveRefusal(): Promise<CompletionRefusal | null>;
   finalize(input: FinalizeInput): Promise<FinalizedCompletion>;
@@ -469,7 +472,7 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
         kind: 'refusal',
         reason: 'unsupported_capability',
         route: null,
-        message: capabilities.join() === 'vision' ? IMAGE_UNSUPPORTED : `model does not support ${capabilities.join(' or ')}`,
+        message: `model does not support ${capabilities.join(' or ')}`,
         capabilities,
       };
     }
@@ -535,8 +538,13 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
     };
   }
 
-  const initialBody = input.prepareBody ? input.prepareBody(route) : input.body;
-  if (!initialBody) throw new Error('startCompletion requires body or prepareBody');
+  const originalBody = input.prepareBody ? input.prepareBody(route) : input.body;
+  if (!originalBody) throw new Error('startCompletion requires body or prepareBody');
+  /** A candidate that cannot read images gets the request with a note in their place. */
+  const forRoute = (candidate: ResolvedRoute, body: Record<string, unknown>) =>
+    candidate.supportsVision ? body : stripImages(body);
+  const initialBody = forRoute(route, originalBody);
+  const sentNewImage = lastMessageHasImage(originalBody);
 
   /** Dispatch one candidate. For non-stream, read and validate the body here so it can fail over. */
   const attemptOnce = async (
@@ -758,6 +766,18 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
     });
     lastFailure = { ...outcome, route };
 
+    // The provider cannot read the image although its entry claims it can: ask it again without one. Done before
+    // any circuit bookkeeping, so a half-open probe keeps its slot for the retry.
+    if (outcome.norm.code === 'unsupported_capability' && route.supportsVision && !attemptSignal?.aborted) {
+      const textOnly = stripImages(currentBody);
+      if (textOnly !== currentBody) {
+        await outcome.res?.body?.cancel().catch(() => {});
+        route = { ...route, supportsVision: false };
+        currentBody = textOnly;
+        continue;
+      }
+    }
+
     // A rate limit or a refused/empty key is about that key, not the provider: with other keys on the
     // provider, cool just this key so later requests skip it, and leave the provider's circuit alone.
     // Once every key of the provider is cooling, it is the provider failing, and the circuit counts it.
@@ -798,7 +818,7 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
     const next = await plan.next();
     if (!next) break; // return the last failure's envelope
     route = next;
-    currentBody = input.prepareBody ? input.prepareBody(route) : initialBody;
+    currentBody = forRoute(route, input.prepareBody ? input.prepareBody(route) : originalBody);
   }
 
   const servedRoute = route;
@@ -963,10 +983,12 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
     kind: 'success',
     route: servedRoute,
     upstream: success.res,
-    promptTokens,
+    // What a provider that reports no usage is billed for: the body it was sent, not the one before images went.
+    promptTokens: currentBody === initialBody ? promptTokens : estimateBodyTokens(currentBody),
     gatewayLatencyMs,
     body: currentBody,
     sanitized: success.sanitized,
+    notice: !servedRoute.supportsVision && sentNewImage ? IMAGE_NOTICE : null,
     attempts,
     reserveRefusal: async () => {
       await reservationP;

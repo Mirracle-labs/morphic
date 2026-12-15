@@ -2,6 +2,7 @@ import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { app } from '../app';
+import { freezeRateWindow } from '../test-helpers/rate-window';
 import { db, withTransaction, schema as s } from '@morphic/db';
 import { markPaymentIfOpen, getBalance } from '@morphic/db/billing';
 import {
@@ -604,7 +605,8 @@ test('Duitku /create rejects unsupported paymentMethod and limits pending paymen
   assert.equal(rateLimitData.error?.code, 'too_many_pending_payments');
 });
 
-test('Duitku /create applies a per-session request limiter', async () => {
+test('Duitku /create applies a per-session request limiter', async (t) => {
+  freezeRateWindow(t);
   const runId = Date.now();
   const [user] = await db
     .insert(s.users)

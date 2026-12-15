@@ -894,3 +894,51 @@ test('Phase3: idle upstream stream returns api_error and logs only safe break me
     else process.env.ANTHROPIC_DEFAULT_MODEL = previousDefaultModel;
   }
 });
+
+test('vision: /v1/messages answers for a model that cannot read the image, with a notice', async () => {
+  const previousDefaultModel = process.env.ANTHROPIC_DEFAULT_MODEL;
+  const seen: string[] = [];
+  const upstream = await startMockUpstream(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    const sent = Buffer.concat(chunks).toString();
+    seen.push(sent);
+    await serveMode(res, JSON.parse(sent).stream ? 'sse-ok' : 'ok', { content: 'the answer' });
+  });
+  const model = await mkModel((await mkProvider(upstream.baseUrl)).id);
+  process.env.ANTHROPIC_DEFAULT_MODEL = model.publicModelId;
+  const { rawKey } = await mkUser();
+  const body = {
+    model: 'claude-sonnet-4-5',
+    max_tokens: 50,
+    messages: [
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'look' },
+          { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } },
+        ],
+      },
+    ],
+  };
+
+  try {
+    await withUpstream(upstream, async () => {
+      const plain = await messages(rawKey, body);
+      assert.equal(plain.status, 200);
+      const content = ((await plain.json()) as { content: { type: string; text?: string }[] }).content;
+      // One block, so a client that joins text blocks does not glue the notice to the answer.
+      assert.equal(content.length, 1);
+      assert.match(content[0]!.text ?? '', /based on your text only\.\n\nthe answer$/);
+
+      const streamed = await messages(rawKey, { ...body, stream: true });
+      assert.equal(streamed.status, 200);
+      const text = await streamed.text();
+      assert.ok(text.includes('This model cannot see images'));
+      assert.ok(seen.every((sent) => !sent.includes('image_url') && sent.includes('that you cannot see')));
+    });
+  } finally {
+    if (previousDefaultModel === undefined) delete process.env.ANTHROPIC_DEFAULT_MODEL;
+    else process.env.ANTHROPIC_DEFAULT_MODEL = previousDefaultModel;
+  }
+});

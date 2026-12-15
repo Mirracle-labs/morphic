@@ -39,6 +39,7 @@ export interface AnthropicStreamState {
 export interface AnthropicStreamTranslator {
   start(): string;
   push(text: string): string;
+  notice(text: string): string;
   flush(): string;
   /** `outputTokens` is the estimate used when the upstream never sent usage. */
   finish(outputTokens?: number): string;
@@ -261,6 +262,14 @@ export function createAnthropicStreamTranslator(
 
   return {
     start,
+    /** Text of the gateway's own: shown to the client, kept out of the output estimate. */
+    notice(text) {
+      if (done) return '';
+      const produced = state.outputText;
+      const out = start() + textDelta(text);
+      state.outputText = produced;
+      return out;
+    },
     push(text) {
       if (!text || done) return '';
       let out = start();

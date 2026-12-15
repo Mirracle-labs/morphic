@@ -422,6 +422,9 @@ interface CandidateBuild {
   unsupportedCapabilities: RequiredCapability[];
 }
 
+/** Sorts every text-only fallback behind every entry that reads images. */
+const TEXT_ONLY_PRIORITY_OFFSET = 1_000_000;
+
 /**
  * Candidate list for one model. Pool and legacy sources are mutually exclusive
  * (D2): when `POOL_ENABLED` and the model has at least one enabled pool entry,
@@ -430,7 +433,8 @@ interface CandidateBuild {
  * Phase 4 adds three filters on top of Pooling 1D:
  * - entries reserved for a non-OpenAI `api_format` are skipped (Phase 5);
  * - entries whose declared context is below the model's are skipped (D9);
- * - entries that cannot serve the request's tools/vision needs are skipped.
+ * - entries that cannot serve the request's tools are skipped; entries that cannot read its images are kept,
+ *   behind the ones that can.
  */
 function buildCandidates(
   snapshot: RouterSnapshot,
@@ -528,15 +532,22 @@ function buildCandidates(
     }
   }
 
-  const candidates = eligible.filter((candidate) =>
-    supportsRequiredCapabilities(candidate, required),
-  );
-  // Name only what no candidate can do, so an image sent with tools is not blamed on the tools. When each is
-  // covered by a different entry, none is missing on its own and the whole set is what cannot be served.
+  let needed = required;
+  let candidates = eligible.filter((candidate) => supportsRequiredCapabilities(candidate, needed));
+  // Entries that cannot read images still serve the request, without them: after every entry that can, or alone.
+  if (needed.includes('vision')) {
+    needed = needed.filter((one) => one !== 'vision');
+    const textOnly = eligible
+      .filter((candidate) => !candidates.includes(candidate) && supportsRequiredCapabilities(candidate, needed))
+      .map((candidate) => ({ ...candidate, priority: candidate.priority + TEXT_ONLY_PRIORITY_OFFSET }));
+    candidates = [...candidates, ...textOnly];
+  }
+  // Name only what no candidate can do. When each is covered by a different entry, none is missing on its own and
+  // the whole set is what cannot be served.
   let unsupportedCapabilities: RequiredCapability[] = [];
   if (eligible.length > 0 && candidates.length === 0) {
-    const missing = required.filter((one) => !eligible.some((candidate) => supportsRequiredCapabilities(candidate, [one])));
-    unsupportedCapabilities = missing.length ? missing : [...required];
+    const missing = needed.filter((one) => !eligible.some((candidate) => supportsRequiredCapabilities(candidate, [one])));
+    unsupportedCapabilities = missing.length ? missing : [...needed];
   }
 
   return { candidates, unsupportedCapabilities };

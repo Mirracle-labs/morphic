@@ -324,6 +324,7 @@ anthropic.post('/messages', async (c) => {
 
         try {
           await write(translator.start());
+          if (result.notice) await write(translator.notice(`${result.notice}\n\n`));
           while (!clientGone) {
             // A disconnect can land between reads; do not wait for the next failing read.
             if (c.req.raw.signal.aborted || stream.aborted) {
@@ -472,6 +473,11 @@ anthropic.post('/messages', async (c) => {
       // Remember reasoning for the next tool turn; it is only re-injected when
       // the next served entry has `reasoning_echo_required=true`.
       rememberReasoningFromCompletion(upstream);
+      if (result.notice) {
+        const first = message.content[0];
+        if (first?.type === 'text') first.text = `${result.notice}\n\n${first.text}`;
+        else message.content.unshift({ type: 'text', text: result.notice });
+      }
     } catch {
       finalizeLater(result.finalize({
         promptTokens: result.promptTokens,

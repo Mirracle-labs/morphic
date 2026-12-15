@@ -18,6 +18,7 @@ import assert from 'node:assert/strict';
 import { db, schema as s } from '@morphic/db';
 import { eq } from 'drizzle-orm';
 import { reconcileOpenPayments } from '../lib/payments/paypal-reconcile';
+import { freezeRateWindow } from '../test-helpers/rate-window';
 
 process.env.WEBHOOK_IP_RPM = '5';
 
@@ -615,7 +616,8 @@ test('T5: a postback for a needs_review row is acked without touching the gatewa
 
 // ── T5: the loose per-IP flood guard engages ──
 
-test('T5: the webhook surface rate-limits a single IP', async () => {
+test('T5: the webhook surface rate-limits a single IP', async (t) => {
+  freezeRateWindow(t);
   await withMocks(
     () => undefined,
     async () => {

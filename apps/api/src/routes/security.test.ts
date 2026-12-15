@@ -5,6 +5,7 @@
 import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { app } from '../app';
+import { freezeRateWindow } from '../test-helpers/rate-window';
 import { invalidateApiKeyAuthCache } from '../middleware/auth';
 import { db, schema as s } from '@morphic/db';
 import { eq, sql } from 'drizzle-orm';
@@ -155,7 +156,8 @@ test('H7: key-derived session can read but cannot mint keys, redeem, or pay', as
 });
 
 // ── H3: redeem attempts are rate limited ─────────────────────────────────────
-test('H3: redeem endpoint throttles rapid attempts', async () => {
+test('H3: redeem endpoint throttles rapid attempts', async (t) => {
+  freezeRateWindow(t);
   const { token } = await mkUser('h3');
   const statuses: number[] = [];
   for (let i = 0; i < 25; i++) {

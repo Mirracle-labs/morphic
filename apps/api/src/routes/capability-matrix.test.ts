@@ -268,12 +268,12 @@ test('Phase4: unsupported tools are refused with 400 before any upstream call or
   await assertNoUsageOrReservation(user.id);
 });
 
-test('Phase4: unsupported vision is refused with 400 before any upstream call or reserve', async () => {
+test('Phase4: a model without vision is served, told about the image, and the client is warned', async () => {
   process.env.POOL_ENABLED = 'true';
   const provider = await mkProvider('http://p4-no-vision.upstream.test');
   const model = await mkModel(provider.id);
   await mkPool(model.id, provider.id, { supportsVision: false });
-  const { user, rawKey } = await mkUser();
+  const { rawKey } = await mkUser();
 
   let hits = 0;
   const res = await withUpstream(
@@ -296,12 +296,9 @@ test('Phase4: unsupported vision is refused with 400 before any upstream call or
       }),
   );
 
-  assert.equal(res.status, 400);
-  const body = (await res.json()) as { error: { code: string; message: string } };
-  assert.equal(body.error.code, 'unsupported_capability');
-  assert.match(body.error.message, /does not accept images/);
-  assert.equal(hits, 0);
-  await assertNoUsageOrReservation(user.id);
+  assert.equal(res.status, 200);
+  assert.match(await res.text(), /This model cannot see images/);
+  assert.equal(hits, 1);
 });
 
 test('Phase4: a tool request routes normally when the entry supports tools', async () => {

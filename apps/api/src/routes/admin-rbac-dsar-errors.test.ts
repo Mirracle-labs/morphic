@@ -22,6 +22,7 @@ process.env.TEST_UPSTREAM_KEY = 'sk-test';
 process.env.ANTHROPIC_ENABLED = 'true';
 
 const { app } = await import('../app');
+import { freezeRateWindow } from '../test-helpers/rate-window';
 const { invalidateRouterCache } = await import('../domain/router');
 
 const uid = () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -232,7 +233,7 @@ test('FIX-P1-03: POOL_ENABLED defaults to true (multi-key/provider pool active o
   assert.deepEqual(visitedHosts, ['p1-slot1.upstream.test', 'p1-slot2.upstream.test']);
 });
 
-test('FIX-P1-04: /v1/messages emits Anthropic error envelopes on 401, 403, and 429 with rate-limit headers', async () => {
+test('FIX-P1-04: /v1/messages emits Anthropic error envelopes on 401, 403, and 429 with rate-limit headers', async (t) => {
   // 1) 401 missing key -> Anthropic authentication_error envelope
   const r401 = await app.request('/v1/messages', {
     method: 'POST',
@@ -257,6 +258,7 @@ test('FIX-P1-04: /v1/messages emits Anthropic error envelopes on 401, 403, and 4
   assert.equal(b403.error.type, 'permission_error');
 
   // 3) 429 IP rate limit -> Anthropic rate_limit_error envelope + Retry-After + X-RateLimit-* headers
+  freezeRateWindow(t);
   process.env.GATEWAY_IP_RPM = '1';
   const testIp = `198.51.100.${Math.floor(Math.random() * 200) + 20}`;
 

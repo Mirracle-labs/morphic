@@ -2,6 +2,7 @@
 import type { NormalizedError } from './router';
 
 export const IMAGE_UNSUPPORTED = 'This model does not accept images.';
+export const IMAGE_NOTICE = '⚠️ This model cannot see images, so this answer is based on your text only.';
 export const TEMPORARILY_UNAVAILABLE = 'The model is temporarily unavailable. Please retry.';
 const TOO_SLOW = 'The model took too long to respond. Please retry.';
 const NOT_PROCESSED = 'The model could not process this request.';

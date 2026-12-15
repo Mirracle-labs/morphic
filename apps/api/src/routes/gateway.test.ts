@@ -8,6 +8,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { db, schema as s } from '@morphic/db';
 import { grantCredits, getBalance } from '@morphic/db/billing';
 import { and, eq } from 'drizzle-orm';
+import { freezeRateWindow } from '../test-helpers/rate-window';
 
 process.env.GATEWAY_IP_RPM = '3';
 process.env.TEST_UPSTREAM_KEY = 'sk-test';
@@ -113,8 +114,9 @@ test('P1-04: every /v1 response has X-Request-Id; error bodies carry the same re
   assert.notEqual(spoof.headers.get('x-request-id'), 'dup');
 });
 
-test('P1-04: per-key 429 carries Retry-After and zero remaining', async () => {
+test('P1-04: per-key 429 carries Retry-After and zero remaining', async (t) => {
   const { rawKey } = await mkUser();
+  freezeRateWindow(t);
   let last: Response | null = null;
   for (let i = 0; i < 121; i++) last = await app.request('/v1/models', { headers: { Authorization: `Bearer ${rawKey}` } });
   assert.equal(last!.status, 429);
@@ -142,7 +144,8 @@ test('P2-04: spoofed X-Forwarded-For hops are ignored; CF-Connecting-IP wins onl
   }
 });
 
-test('P2-04: gateway blocks an IP over its per-minute limit with 429 + Retry-After', async () => {
+test('P2-04: gateway blocks an IP over its per-minute limit with 429 + Retry-After', async (t) => {
+  freezeRateWindow(t);
   const ipHdr = { 'x-forwarded-for': `192.0.2.${Math.floor(Math.random() * 250) + 1}` };
   const codes: number[] = [];
   for (let i = 0; i < 4; i++) codes.push((await app.request('/v1/models', { headers: ipHdr })).status);

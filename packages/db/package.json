@@ -9,6 +9,7 @@
     ".": "./src/index.ts",
     "./schema": "./src/schema.ts",
     "./billing": "./src/billing.ts",
+    "./catalog-delete": "./src/catalog-delete.ts",
     "./parity": "./src/parity.ts",
     "./sync": "./src/sync.ts"
   },
@@ -42,6 +43,6 @@
     "drizzle-kit": "^0.31.0",
     "tsx": "^4.20.0",
     "typescript": "^5.9.0",
-    "ws": "^8.21.3"
+    "ws": "^8.23.0"
   }
 }

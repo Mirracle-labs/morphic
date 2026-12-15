@@ -60,6 +60,8 @@ packages/shared Shared contracts, credit math, API key utilities
 
 ## Documentation
 
+- [Documentation index](./docs/README.md) — features, workflows, operations
+- [API reference](./docs/api/API_DOCUMENTATION.md) — endpoints and error responses
 - [Contributing](./CONTRIBUTING.md) — how to contribute
 - [Code of Conduct](./CODE_OF_CONDUCT.md) — community standards
 - [Security Policy](./SECURITY.md) — reporting vulnerabilities

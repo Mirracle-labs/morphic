@@ -175,7 +175,7 @@ async function mkModel(
 async function mkPool(
   modelId: string,
   providerId: string,
-  opts: { providerModelId: string; priority: number; costInputPer1m?: number | null; costOutputPer1m?: number | null },
+  opts: { providerModelId: string; priority: number; costInputPer1m?: number | null; costOutputPer1m?: number | null; supportsVision?: boolean },
 ) {
   const [row] = await db
     .insert(s.modelProviderPool)
@@ -186,6 +186,7 @@ async function mkPool(
       priority: opts.priority,
       weight: 100,
       isEnabled: true,
+      supportsVision: opts.supportsVision ?? false,
       costInputPer1m: opts.costInputPer1m ?? null,
       costOutputPer1m: opts.costOutputPer1m ?? null,
     })
@@ -1389,62 +1390,134 @@ const imageMessage = [
   },
 ];
 
-test('vision: a legacy model that does not claim it refuses an image before any provider call', async () => {
-  let hits = 0;
-  const upstream = await startMockUpstream(async (_req, res) => {
-    hits += 1;
-    await serveMode(res, 'ok');
-  });
-  const model = await mkModel((await mkProvider(upstream.baseUrl)).id);
-  const { rawKey } = await mkUser();
+const NOTICE = '⚠️ This model cannot see images, so this answer is based on your text only.';
 
-  await withUpstream(upstream, async () => {
-    const res = await chat(rawKey, { model: model.publicModelId, messages: imageMessage });
-    assert.equal(res.status, 400);
-    const body = (await res.json()) as { error: { message: string; code: string } };
-    assert.equal(body.error.message, 'This model does not accept images.');
-    assert.equal(body.error.code, 'unsupported_capability');
-    assert.equal(hits, 0);
-  });
-});
-
-test('vision: an agent sending tools with an image is told about the image, not the tools', async () => {
-  const upstream = await startMockUpstream(async (_req, res) => serveMode(res, 'ok'));
-  const model = await mkModel((await mkProvider(upstream.baseUrl)).id);
-  const { rawKey } = await mkUser();
-  const tools = [{ type: 'function', function: { name: 'read', parameters: { type: 'object', properties: {} } } }];
-
-  await withUpstream(upstream, async () => {
-    const res = await chat(rawKey, { model: model.publicModelId, messages: imageMessage, tools });
-    assert.equal(res.status, 400);
-    assert.equal(((await res.json()) as { error: { message: string } }).error.message, 'This model does not accept images.');
-  });
-});
-
-test('vision: a provider refusing the image answers 400 and never takes the model down', async () => {
-  const upstream = await startMockUpstream(async (req, res) => {
+/** A provider that records what it was sent and, when `refuseImages`, rejects any image part. */
+async function imageUpstream(seen: string[], refuseImages = false) {
+  return startMockUpstream(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk as Buffer);
-    if (Buffer.concat(chunks).toString().includes('image_url')) {
+    const sent = Buffer.concat(chunks).toString();
+    seen.push(sent);
+    if (refuseImages && sent.includes('image_url')) {
       res.writeHead(404, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: { message: 'No endpoints found that support image input', code: 404 } }));
       return;
     }
-    await serveMode(res, 'ok');
+    await serveMode(res, JSON.parse(sent).stream ? 'sse-ok' : 'ok', { content: 'the answer' });
   });
+}
+
+const tools = [{ type: 'function', function: { name: 'read', parameters: { type: 'object', properties: {} } } }];
+const contentOf = async (res: Response) =>
+  ((await res.json()) as { choices: { message: { content: string } }[] }).choices[0]!.message.content;
+
+test('vision: a model that cannot read images still answers, without the image and with a notice', async () => {
+  const seen: string[] = [];
+  const upstream = await imageUpstream(seen);
+  const model = await mkModel((await mkProvider(upstream.baseUrl)).id);
+  const { rawKey } = await mkUser();
+
+  await withUpstream(upstream, async () => {
+    const res = await chat(rawKey, { model: model.publicModelId, messages: imageMessage, tools });
+    assert.equal(res.status, 200);
+    assert.equal(await contentOf(res), `${NOTICE}\n\nthe answer`);
+    assert.ok(!seen[0]!.includes('image_url'), 'the image never reaches a provider that cannot read it');
+    assert.ok(seen[0]!.includes('that you cannot see'), 'the model is told an image was there');
+
+    const streamed = await chat(rawKey, { model: model.publicModelId, messages: imageMessage, stream: true });
+    assert.equal(streamed.status, 200);
+    const text = await streamed.text();
+    assert.ok(text.indexOf('This model cannot see images') >= 0, 'the stream carries the notice');
+    assert.ok(text.indexOf('This model cannot see images') < text.indexOf('the answer'), 'before the answer');
+
+    const next = await chat(rawKey, {
+      model: model.publicModelId,
+      messages: [...imageMessage, { role: 'assistant', content: 'the answer' }, { role: 'user', content: 'and now?' }],
+    });
+    assert.equal(next.status, 200);
+    assert.equal(await contentOf(next), 'the answer', 'an image from an earlier turn brings no new notice');
+  });
+});
+
+test('vision: a model that claims vision gets the image and no notice', async () => {
+  const seen: string[] = [];
+  const upstream = await imageUpstream(seen);
+  const model = await mkModel((await mkProvider(upstream.baseUrl)).id, { capabilities: ['vision'] });
+  const { rawKey } = await mkUser();
+
+  await withUpstream(upstream, async () => {
+    const res = await chat(rawKey, { model: model.publicModelId, messages: imageMessage });
+    assert.equal(await contentOf(res), 'the answer');
+    assert.ok(seen[0]!.includes('image_url'));
+  });
+});
+
+test('vision: a provider refusing the image is retried without it and never takes the model down', async () => {
+  const seen: string[] = [];
+  const upstream = await imageUpstream(seen, true);
   const model = await mkModel((await mkProvider(upstream.baseUrl)).id, { capabilities: ['vision'] });
   const { rawKey } = await mkUser();
 
   await withUpstream(upstream, async () => {
     for (let i = 0; i < 6; i += 1) {
-      const res = await chat(rawKey, { model: model.publicModelId, messages: imageMessage, stream: true });
-      assert.equal(res.status, 400, `image request ${i + 1}`);
-      const body = (await res.json()) as { error: { message: string; code: string } };
-      assert.equal(body.error.message, 'This model does not accept images.');
-      assert.equal(body.error.code, 'unsupported_capability');
+      const res = await chat(rawKey, { model: model.publicModelId, messages: imageMessage });
+      assert.equal(res.status, 200, `image request ${i + 1}`);
+      assert.equal(await contentOf(res), `${NOTICE}\n\nthe answer`);
     }
+    assert.equal(seen.length, 12, 'one refused call and one retry each time');
     const text = await chat(rawKey, { model: model.publicModelId, messages: userMsg });
     assert.equal(text.status, 200, 'the circuit stayed closed');
+  });
+});
+
+test('vision: when the only vision entry fails, a text-only entry answers with a notice', async () => {
+  process.env.POOL_ENABLED = 'true';
+  const hits: string[] = [];
+  const upstream = await startRoutedUpstream({ eyes: '500', blind: 'ok' }, hits);
+  const eyes = await mkProvider(`${upstream.baseUrl}/eyes`);
+  const blind = await mkProvider(`${upstream.baseUrl}/blind`);
+  const model = await mkModel(eyes.id, { capabilities: ['vision'] });
+  await mkPool(model.id, eyes.id, { providerModelId: 'm-eyes', priority: 1, supportsVision: true });
+  await mkPool(model.id, blind.id, { providerModelId: 'm-blind', priority: 1 });
+  const { rawKey } = await mkUser();
+
+  await withUpstream(upstream, async () => {
+    for (let i = 0; i < 3; i += 1) {
+      const res = await chat(rawKey, { model: model.publicModelId, messages: imageMessage });
+      assert.equal(res.status, 200);
+      assert.ok((await contentOf(res)).startsWith(NOTICE));
+    }
+    assert.equal(hits[0], 'eyes', 'the entry that reads images is tried first');
+  });
+});
+
+test('vision: after the image is dropped, an unreported prompt is estimated from what was sent', async () => {
+  const upstream = await startMockUpstream(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    const refused = Buffer.concat(chunks).toString().includes('image_url');
+    res.writeHead(refused ? 404 : 200, { 'Content-Type': 'application/json' });
+    res.end(
+      JSON.stringify(
+        refused
+          ? { error: { message: 'No endpoints found that support image input' } }
+          : { choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }] },
+      ),
+    );
+  });
+  const model = await mkModel((await mkProvider(upstream.baseUrl)).id, { capabilities: ['vision'] });
+  const { user, rawKey } = await mkUser();
+  const big = [
+    { role: 'user', content: [{ type: 'image_url', image_url: { url: `data:image/png;base64,${'A'.repeat(6000)}` } }] },
+  ];
+
+  await withUpstream(upstream, async () => {
+    const res = await chat(rawKey, { model: model.publicModelId, messages: big });
+    assert.equal(res.status, 200);
+    await drainSettlements();
+    const usage = await usageRow(user.id);
+    assert.ok(usage.promptTokens < 200, `billed for the note, not the image bytes: ${usage.promptTokens}`);
   });
 });
 

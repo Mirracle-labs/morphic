@@ -4,6 +4,16 @@ import { revalidatePath } from 'next/cache';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db, schema as s } from '@morphic/db';
 import { grantCredits, getBalance, reconcileBalance, sweepExpiredReservations } from '@morphic/db/billing';
+import {
+  previewModelDelete,
+  deleteModelSafe,
+  previewProviderDelete,
+  deleteProviderSafe,
+  type ModelDeleteBlockers,
+  type ModelDeletePreview,
+  type ProviderDeletePreview,
+  type ProviderModelAction,
+} from '@morphic/db/catalog-delete';
 import { requireAdmin } from '@/lib/actions';
 import { softDeleteUser } from '@/lib/account-deletion';
 import { randomInt } from 'node:crypto';
@@ -293,47 +303,164 @@ export async function saveModel(formData: FormData): Promise<ModelActionResult> 
   };
 }
 
-export async function deleteModel(formData: FormData): Promise<{ deleted: boolean; message: string }> {
-  const admin = await requireAdminPerm('catalog:write');
-  const id = String(formData.get('id') || '');
-  if (!id) return { deleted: false, message: 'ID model tidak ditemukan.' };
+function formatModelBlockers(blockers: ModelDeleteBlockers, en: boolean): string[] {
+  return [
+    blockers.activeEntitlements > 0 &&
+      (en
+        ? `${blockers.activeEntitlements} active entitlement(s) for this model`
+        : `${blockers.activeEntitlements} jatah (entitlement) aktif untuk model ini`),
+    blockers.activeReservations > 0 &&
+      (en
+        ? `${blockers.activeReservations} in-flight reservation(s)`
+        : `${blockers.activeReservations} reservasi masih berjalan`),
+    blockers.openPayments > 0 &&
+      (en
+        ? `${blockers.openPayments} open payment(s) for this model's packages`
+        : `${blockers.openPayments} pembayaran masih terbuka untuk paket model ini`),
+    blockers.unredeemedGiftCards > 0 &&
+      (en
+        ? `${blockers.unredeemedGiftCards} unredeemed gift card(s) for this model/package`
+        : `${blockers.unredeemedGiftCards} gift card belum ditukar untuk model/paket ini`),
+  ].filter((x): x is string => Boolean(x));
+}
 
-  const [target] = await db
-    .select({
+function formatMissingConsents(
+  missing: Array<'deactivatePackages' | 'deactivateRedeemCodes'> | undefined,
+  en: boolean,
+): string {
+  const parts = (missing ?? []).map((item) =>
+    item === 'deactivatePackages'
+      ? en
+        ? 'deactivate active packages'
+        : 'nonaktifkan paket aktif'
+      : en
+        ? 'disable active redeem codes'
+        : 'matikan kode redeem aktif',
+  );
+  return parts.join(en ? ' and ' : ' dan ');
+}
+
+export async function getModelDeletePreview(
+  modelId: string,
+): Promise<{ ok: true; preview: ModelDeletePreview } | { ok: false; message: string }> {
+  await requireAdminPerm('catalog:write');
+  const en = (await getServerTranslation()).locale === 'en';
+  if (!isUuid(modelId)) {
+    return { ok: false, message: en ? 'Model not found.' : 'Model tidak ditemukan.' };
+  }
+  const preview = await previewModelDelete(modelId);
+  if (!preview) {
+    return { ok: false, message: en ? 'Model not found.' : 'Model tidak ditemukan.' };
+  }
+  return { ok: true, preview };
+}
+
+export async function deactivateModel(formData: FormData): Promise<{ ok: boolean; message: string }> {
+  const admin = await requireAdminPerm('catalog:write');
+  const en = (await getServerTranslation()).locale === 'en';
+  const id = String(formData.get('id') || '').trim();
+  if (!isUuid(id)) {
+    return { ok: false, message: en ? 'Model not found.' : 'Model tidak ditemukan.' };
+  }
+
+  const [updated] = await db
+    .update(s.models)
+    .set({ status: 'inactive', updatedAt: new Date() })
+    .where(eq(s.models.id, id))
+    .returning({
       id: s.models.id,
       publicModelId: s.models.publicModelId,
       displayName: s.models.displayName,
-    })
-    .from(s.models)
-    .where(eq(s.models.id, id))
-    .limit(1);
+    });
 
-  if (!target) return { deleted: false, message: 'Model tidak ditemukan.' };
-
-  try {
-    await db.delete(s.models).where(eq(s.models.id, id));
-  } catch (e) {
-    const code = (e as { cause?: { code?: string } }).cause?.code;
-    if (code === '23001' || code === '23503') {
-      return {
-        deleted: false,
-        message: 'Database memblokir penghapusan model karena masih memiliki relasi data aktif.',
-      };
-    }
-    throw e;
+  if (!updated) {
+    return { ok: false, message: en ? 'Model not found.' : 'Model tidak ditemukan.' };
   }
 
-  await audit(admin.id, 'delete', 'model', id, {
-    publicModelId: target.publicModelId,
-    displayName: target.displayName,
+  await audit(admin.id, 'deactivate', 'model', id, {
+    publicModelId: updated.publicModelId,
+    displayName: updated.displayName,
+    newStatus: 'inactive',
   });
 
   revalidatePath('/admin/models');
   invalidateCatalog();
   revalidatePath('/dashboard/models');
+  const label = updated.displayName || updated.publicModelId;
+  return {
+    ok: true,
+    message: en
+      ? `Model "${label}" deactivated (status set to inactive).`
+      : `Model "${label}" dinonaktifkan (status menjadi inactive).`,
+  };
+}
+
+export async function deleteModel(
+  formData: FormData,
+): Promise<{ deleted: boolean; message: string; reason?: string; preview?: ModelDeletePreview }> {
+  const admin = await requireAdminPerm('catalog:write');
+  const en = (await getServerTranslation()).locale === 'en';
+  const id = String(formData.get('id') || '').trim();
+  if (!isUuid(id)) {
+    return { deleted: false, message: en ? 'Model ID not found.' : 'ID model tidak ditemukan.' };
+  }
+
+  const deactivatePackages = formData.get('deactivatePackages') === 'true';
+  const deactivateRedeemCodes = formData.get('deactivateRedeemCodes') === 'true';
+
+  const result = await deleteModelSafe(id, { deactivatePackages, deactivateRedeemCodes });
+  if (!result.ok) {
+    if (result.reason === 'not_found') {
+      return {
+        deleted: false,
+        reason: result.reason,
+        message: en ? 'Model not found.' : 'Model tidak ditemukan.',
+      };
+    }
+    const name = result.preview?.model.displayName || result.preview?.model.publicModelId || id;
+    if (result.reason === 'blocked' && result.preview) {
+      const blockers = formatModelBlockers(result.preview.blockers, en);
+      return {
+        deleted: false,
+        reason: result.reason,
+        preview: result.preview,
+        message: en
+          ? `"${name}" can't be deleted yet: ${blockers.join('; ')}. Deactivate the model instead to hide it from new requests.`
+          : `"${name}" belum bisa dihapus: ${blockers.join('; ')}. Nonaktifkan model sebagai gantinya agar tidak dipakai lagi.`,
+      };
+    }
+    return {
+      deleted: false,
+      reason: result.reason,
+      preview: result.preview,
+      message: en
+        ? `Confirm required actions before deleting "${name}": ${formatMissingConsents(result.missingConsents, en)}.`
+        : `Setujui tindakan wajib sebelum menghapus "${name}": ${formatMissingConsents(result.missingConsents, en)}.`,
+    };
+  }
+
+  await audit(admin.id, 'delete', 'model', id, {
+    publicModelId: result.deletedModel.publicModelId,
+    displayName: result.deletedModel.displayName,
+    deletedPoolEntryCount: result.deletedPoolEntryCount,
+    deactivatedPackageIds: result.deactivatedPackageIds,
+    deactivatedRedeemCodeIds: result.deactivatedRedeemCodeIds,
+  });
+
+  revalidatePath('/admin/models');
+  invalidateCatalog();
+  revalidatePath('/dashboard/models');
+  if (result.deactivatedPackageIds.length > 0) {
+    revalidatePath('/admin/packages');
+    revalidatePath('/dashboard/billing');
+  }
+  if (result.deactivatedRedeemCodeIds.length > 0) {
+    revalidatePath('/admin/codes');
+  }
+  const label = result.deletedModel.displayName || result.deletedModel.publicModelId;
   return {
     deleted: true,
-    message: `Model "${target.displayName || target.publicModelId}" berhasil dihapus.`,
+    message: en ? `Model "${label}" deleted.` : `Model "${label}" berhasil dihapus.`,
   };
 }
 
@@ -694,29 +821,143 @@ export async function fetchProviderCatalog(input: {
   return loadCatalog(baseUrl, credential);
 }
 
-export async function deleteProvider(formData: FormData): Promise<{ deleted: boolean; message: string }> {
-  const admin = await requireAdminPerm('catalog:write');
-  const id = String(formData.get('id') || '');
-  const [target] = id
-    ? await db.select({ id: s.providers.id, name: s.providers.name }).from(s.providers).where(eq(s.providers.id, id)).limit(1)
-    : [];
-  if (!target) return { deleted: false, message: 'Provider tidak ditemukan.' };
-
-  // Cascades to its models; billing rows (reservations, usage_records) keep their data with model_id set null.
-  try {
-    await db.delete(s.providers).where(eq(s.providers.id, id));
-  } catch (e) {
-    const code = (e as { cause?: { code?: string } }).cause?.code;
-    if (code === '23001' || code === '23503') {
-      return { deleted: false, message: 'Database masih memblokir hapus model yang punya riwayat billing. Jalankan migration terbaru (pnpm db:migrate).' };
-    }
-    throw e;
+export async function getProviderDeletePreview(
+  providerId: string,
+): Promise<{ ok: true; preview: ProviderDeletePreview } | { ok: false; message: string }> {
+  await requireAdminPerm('catalog:write');
+  const en = (await getServerTranslation()).locale === 'en';
+  if (!isUuid(providerId)) {
+    return { ok: false, message: en ? 'Provider not found.' : 'Provider tidak ditemukan.' };
   }
-  await audit(admin.id, 'delete', 'provider', id, { name: target.name });
+  const preview = await previewProviderDelete(providerId);
+  if (!preview) {
+    return { ok: false, message: en ? 'Provider not found.' : 'Provider tidak ditemukan.' };
+  }
+  return { ok: true, preview };
+}
+
+function parseProviderModelActions(raw: string): Record<string, ProviderModelAction> | null {
+  if (!raw.trim()) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const out: Record<string, ProviderModelAction> = {};
+    for (const [modelId, val] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!isUuid(modelId) || !val || typeof val !== 'object') return null;
+      const rec = val as Record<string, unknown>;
+      if (rec.action === 'reassign') {
+        if (typeof rec.targetProviderId !== 'string' || !isUuid(rec.targetProviderId)) return null;
+        out[modelId] = { action: 'reassign', targetProviderId: rec.targetProviderId };
+      } else if (rec.action === 'delete') {
+        out[modelId] = {
+          action: 'delete',
+          deactivatePackages: rec.deactivatePackages === true,
+          deactivateRedeemCodes: rec.deactivateRedeemCodes === true,
+        };
+      } else {
+        return null;
+      }
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+export async function deleteProvider(
+  formData: FormData,
+): Promise<{ deleted: boolean; message: string; reason?: string; preview?: ProviderDeletePreview }> {
+  const admin = await requireAdminPerm('catalog:write');
+  const en = (await getServerTranslation()).locale === 'en';
+  const id = String(formData.get('id') || '').trim();
+  if (!isUuid(id)) {
+    return { deleted: false, message: en ? 'Provider not found.' : 'Provider tidak ditemukan.' };
+  }
+
+  const modelActions = parseProviderModelActions(String(formData.get('modelActions') || ''));
+  if (!modelActions) {
+    return {
+      deleted: false,
+      message: en ? 'Invalid model action selection.' : 'Pilihan aksi untuk model tidak valid.',
+    };
+  }
+
+  const result = await deleteProviderSafe(id, { modelActions });
+  if (!result.ok) {
+    if (result.reason === 'not_found') {
+      return {
+        deleted: false,
+        reason: result.reason,
+        message: en ? 'Provider not found.' : 'Provider tidak ditemukan.',
+      };
+    }
+    const modelLabel = result.publicModelId || result.modelId || '';
+    if (result.reason === 'missing_model_action') {
+      return {
+        deleted: false,
+        reason: result.reason,
+        preview: result.preview,
+        message: en
+          ? `Choose whether to move or delete primary model "${modelLabel}" before deleting this provider.`
+          : `Pilih apakah model utama "${modelLabel}" dipindahkan atau dihapus sebelum menghapus provider ini.`,
+      };
+    }
+    if (result.reason === 'invalid_reassign_target') {
+      return {
+        deleted: false,
+        reason: result.reason,
+        preview: result.preview,
+        message: en
+          ? `Selected target provider for "${modelLabel}" is not an available pool entry.`
+          : `Provider tujuan untuk "${modelLabel}" tidak ada di pool model tersebut.`,
+      };
+    }
+    if (result.reason === 'blocked') {
+      const targetPreview = result.preview?.primaryModels.find((pm) => pm.model.id === result.modelId)?.deletePreview;
+      const blockers = targetPreview ? formatModelBlockers(targetPreview.blockers, en) : [];
+      return {
+        deleted: false,
+        reason: result.reason,
+        preview: result.preview,
+        message: en
+          ? `Model "${modelLabel}" can't be deleted yet${blockers.length ? `: ${blockers.join('; ')}` : ''}. Move it to another pool provider or deactivate it instead.`
+          : `Model "${modelLabel}" belum bisa dihapus${blockers.length ? `: ${blockers.join('; ')}` : ''}. Pindahkan ke provider pool lain atau nonaktifkan modelnya.`,
+      };
+    }
+    return {
+      deleted: false,
+      reason: result.reason,
+      preview: result.preview,
+      message: en
+        ? `Confirm required actions before deleting model "${modelLabel}": ${formatMissingConsents(result.missingConsents, en)}.`
+        : `Setujui tindakan wajib sebelum menghapus model "${modelLabel}": ${formatMissingConsents(result.missingConsents, en)}.`,
+    };
+  }
+
+  await audit(admin.id, 'delete', 'provider', id, {
+    name: result.deletedProvider.name,
+    deletedPoolEntryCount: result.deletedPoolEntryCount,
+    reassignedModels: result.reassignedModels,
+    deletedModels: result.deletedModels,
+  });
+
   revalidatePath('/admin/providers');
   revalidatePath('/admin/models');
+  revalidatePath('/dashboard/models');
+  if (result.deletedModels.some((m) => m.deactivatedPackageIds.length > 0)) {
+    revalidatePath('/admin/packages');
+    revalidatePath('/dashboard/billing');
+  }
+  if (result.deletedModels.some((m) => m.deactivatedRedeemCodeIds.length > 0)) {
+    revalidatePath('/admin/codes');
+  }
   invalidateCatalog();
-  return { deleted: true, message: `Provider "${target.name}" berhasil dihapus.` };
+  return {
+    deleted: true,
+    message: en
+      ? `Provider "${result.deletedProvider.name}" deleted.`
+      : `Provider "${result.deletedProvider.name}" berhasil dihapus.`,
+  };
 }
 
 export async function toggleProviderStatus(formData: FormData) {

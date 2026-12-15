@@ -529,6 +529,18 @@ export async function handleChatCompletions(c: Context): Promise<Response> {
       };
 
       try {
+        // Ours, not the provider's: written directly so it is neither billed nor counted as upstream output.
+        if (result.notice) {
+          await writeUpstream(
+            `data: ${JSON.stringify({
+              id: `chatcmpl-${requestId}`,
+              object: 'chat.completion.chunk',
+              created: Math.floor(Date.now() / 1000),
+              model: body.model,
+              choices: [{ index: 0, delta: { role: 'assistant', content: `${result.notice}\n\n` }, finish_reason: null }],
+            })}\n\n`,
+          );
+        }
         while (!clientGone) {
           // A disconnect can land between reads; do not wait for the next failing read.
           if (c.req.raw.signal.aborted || stream.aborted) {
@@ -684,7 +696,15 @@ export async function handleChatCompletions(c: Context): Promise<Response> {
     streamed: false,
   }));
 
-  return c.body(sanitized.body, upstream.status as ContentfulStatusCode, { 'content-type': 'application/json' });
+  // Added after the usage above was read, so the notice is never billed.
+  let responseBody = sanitized.body;
+  const answer = (sanitized.json as { choices?: { message?: { content?: unknown } }[] }).choices?.[0]?.message;
+  if (result.notice && answer && (typeof answer.content === 'string' || answer.content == null)) {
+    answer.content = answer.content ? `${result.notice}\n\n${answer.content}` : result.notice;
+    responseBody = JSON.stringify(sanitized.json);
+  }
+
+  return c.body(responseBody, upstream.status as ContentfulStatusCode, { 'content-type': 'application/json' });
 }
 
 /** True when sanitized SSE text contains a data payload other than `[DONE]`. */

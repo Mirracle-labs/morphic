@@ -58,7 +58,7 @@ All API errors follow a consistent JSON structure.
 * **429**: Too Many Requests (Rate limit or concurrency limit exceeded)
 * **503**: The model is temporarily unavailable, or took too long. Safe to retry. Inference endpoints do not use 502 or 504.
 
-A request with an image to a model that does not accept images is refused with `400` and `This model does not accept images.`
+An image sent to a model that cannot read images does not fail the request. The model receives a note in place of the image, and when the image was just sent the answer starts with `⚠️ This model cannot see images, so this answer is based on your text only.` Anything the model says about the image is a guess.
 
 ### 402: Credit budget
 

@@ -15,9 +15,14 @@ Paths are under `apps/api/src/`.
 | `domain/completion.ts` | Route plan, reserve, failover, settle, log. Shared by all three endpoints |
 | `domain/router.ts` | Routing snapshot, provider pool, upstream call, timeouts, upstream error classes |
 | `domain/circuit-breaker.ts`, `domain/provider-capabilities.ts` | Circuits per provider and model; capability filtering |
+| `domain/images.ts` | Serving images on a model that cannot read them |
+| `domain/client-messages.ts` | The sentences clients read when a provider request fails |
+| `domain/stream-break.ts` | Idle-timeout message and the broken-stream server log |
 | `domain/normalize.ts` | Message cleanup, used by the chat handler and the Anthropic translator |
 | `lib/sse-sanitize.ts` | Removes provider identity from upstream responses |
 | `middleware/auth.ts` | API keys, rate limit, concurrency |
+
+What clients see (errors, statuses, warnings) is also documented in `docs/api/API_DOCUMENTATION.md`; change both together.
 
 `/v1/messages` is mounted only when `ANTHROPIC_ENABLED=true`, and `/v1/responses` only when `RESPONSES_API_ENABLED=true`.
 
@@ -71,9 +76,9 @@ Consecutive turns of one role are merged, and `max_tokens` is clamped to the ser
 
 ## Capability matrix
 
-Each `model_provider_pool` row declares what its provider can do (`packages/db/src/schema.ts`). A request that uses tools or images skips entries that cannot serve it, and is refused with `400 unsupported_capability` before reserving when none can. An entry with `reasoning_echo_required` gets `reasoning_content` re-sent from a per-process cache, and `tool_choice: required` becomes `auto` on the Anthropic route.
+Each `model_provider_pool` row declares what its provider can do (`packages/db/src/schema.ts`). A request that uses tools or images prefers entries that can serve it. When none can do the tools it is refused with `400 unsupported_capability` before reserving; images are never a reason to refuse (see below). An entry with `reasoning_echo_required` gets `reasoning_content` re-sent from a per-process cache, and `tool_choice: required` becomes `auto` on the Anthropic route.
 
-A model without pool rows takes images only when its `capabilities` claim `vision` or `multimodal`. A provider that refuses the image anyway (404 "No endpoints found that support image input", or an explicit 400/415/422 refusal) answers `400 unsupported_capability` and is not counted against the circuit.
+A model without pool rows reads images only when its `capabilities` claim `vision` or `multimodal`. When no entry can read the image, or the provider refuses it (404 "No endpoints found that support image input", or an explicit 400/415/422 refusal), the request is still served: each image becomes a note telling the model it cannot see it (`domain/images.ts`), and a refusal is retried once without images and not counted against the circuit. When the latest message carried the image, the answer starts with "This model cannot see images, so this answer is based on your text only." That sentence is not billed.
 
 ## Provider failures
 
