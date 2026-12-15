@@ -17,18 +17,6 @@ interface NavbarProps {
   session?: any;
 }
 
-const NAVBAR_ENTRANCE = {
-  hidden: { opacity: 0, y: -18 },
-  visible: {
-    opacity: 1,
-    y: 0,
-    transition: {
-      duration: 0.65,
-      ease: [0.16, 1, 0.3, 1] as const,
-    },
-  },
-};
-
 export default function Navbar({ session }: NavbarProps) {
   const { locale, setLocale, t } = useTranslation();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -46,9 +34,9 @@ export default function Navbar({ session }: NavbarProps) {
   };
 
   const isHome = pathname === '/';
-  // Home opens on a bare bar over the hero; the capsule forms once the page moves.
+  // Home opens on a wide dark capsule over the hero; it turns white and narrows once the page moves.
   const solid = !isHome || scrolled || mobileMenuOpen;
-  // The home hero is a dark stage, so the bare bar flips to light ink until the capsule forms.
+  // The home hero is a dark stage, so the capsule carries light ink until then.
   const onDark = isHome && !solid;
 
   React.useEffect(() => {
@@ -125,19 +113,14 @@ export default function Navbar({ session }: NavbarProps) {
   };
 
   return (
-    <motion.header
-      initial="hidden"
-      animate="visible"
-      variants={NAVBAR_ENTRANCE}
-      className="fixed top-3 sm:top-4 inset-x-0 z-50 px-4 sm:px-6"
-    >
+    <header className="nav-enter fixed top-3 sm:top-4 inset-x-0 z-50 px-4 sm:px-6">
       <div
         className={`relative mx-auto text-neutral-900 border rounded-full flex items-center justify-between transition-[max-width,background-color,border-color,box-shadow,padding] duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] ${
           onDark ? 'nav-dark ' : ''
         }${
           solid
             ? 'max-w-5xl bg-white/95 border-neutral-200 shadow-[0_8px_30px_rgba(0,0,0,0.06)] pl-5 pr-2.5 py-2'
-            : 'max-w-6xl bg-transparent border-transparent shadow-none px-2 py-3'
+            : 'max-w-6xl bg-[#171717] border-transparent shadow-none pl-5 pr-2.5 py-2'
         }`}
       >
         {/* Left: Brand Logo (Morphic Clean Black Logo Lockup) */}
@@ -318,6 +301,6 @@ export default function Navbar({ session }: NavbarProps) {
 
       {/* Global Command Palette */}
       {paletteLoaded && <CommandPalette isOpen={commandPaletteOpen} onClose={() => setCommandPaletteOpen(false)} />}
-    </motion.header>
+    </header>
   );
 }

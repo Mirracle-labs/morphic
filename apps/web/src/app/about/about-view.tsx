@@ -19,10 +19,23 @@ import {
 import GitHubIcon from '@/components/icons/GitHubIcon';
 import LinkedInIcon from '@/components/icons/LinkedInIcon';
 
+/** Hero entrance in CSS so it runs from first paint. Nothing starts hidden: that would hold back LCP. */
+const HERO_CSS = `
+@keyframes about-pan{from{background-position:20% 40%}to{background-position:80% 60%}}
+@keyframes about-settle{from{transform:translateY(1.5rem)}}
+.about-word{animation:about-pan 18s ease-in-out infinite alternate,about-settle .6s cubic-bezier(.16,1,.3,1) backwards}
+.about-intro{animation:about-settle .6s cubic-bezier(.16,1,.3,1) .08s backwards}
+@media (prefers-reduced-motion:reduce){.about-word,.about-intro{animation:none}}
+`;
+
 const EASE = [0.22, 1, 0.36, 1] as const;
 /** Fire reveals once the element clears the bottom 6% of the viewport, not mid-screen. */
 const REVEAL_MARGIN = '0px 0px -6% 0px';
-const PHOTO = '/images/bg-continuous.jpg';
+/**
+ * One optimized copy (about 15 KB, the original JPG is 587 KB) shared by the letters and the full-screen
+ * photo, so a single preload covers both. A CSS background cannot go through next/image by itself.
+ */
+const PHOTO = '/_next/image?url=%2Fimages%2Fbg-continuous.jpg&w=1920&q=75';
 const ringDark = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black';
 
 export interface AboutCopy {
@@ -119,13 +132,13 @@ function FadeUp({ children, delay = 0, className = '' }: { children: React.React
   );
 }
 
-/** Counts from 0 to the real value once, when scrolled into view. */
+/** Counts from 0 to the real value once, when scrolled into view. Starts at the real value so the server HTML is right. */
 function CountUp({ value }: { value: string }) {
   const ref = useRef<HTMLSpanElement>(null);
   const inView = useInView(ref, { once: true, margin: REVEAL_MARGIN });
   const reduce = useReducedMotion();
   const target = Number(value);
-  const [n, setN] = useState(reduce ? target : 0);
+  const [n, setN] = useState(target);
 
   useEffect(() => {
     if (!inView || reduce) return;
@@ -169,27 +182,26 @@ function ZoomHero({ copy }: { copy: AboutCopy }) {
     <section ref={ref} aria-label="Morphic" className="relative h-[330vh]">
       <motion.div style={{ clipPath }} className="sticky top-0 flex h-[100svh] flex-col items-center justify-center overflow-hidden">
         <motion.div aria-hidden="true" style={{ opacity: photoOpacity, scale: photoScale }} className="absolute inset-0">
-          <Image src={PHOTO} alt="" fill priority sizes="100vw" className="object-cover" />
+          <Image src={PHOTO} alt="" fill unoptimized preload fetchPriority="high" className="object-cover" />
         </motion.div>
 
         <motion.div style={{ scale: wordScale, opacity: wordOpacity }} className="relative origin-[22%_58%] px-2">
-          <motion.h1
-            initial={{ clipPath: 'inset(100% 0% 0% 0%)', y: 60 }}
-            animate={{ clipPath: 'inset(0% 0% 0% 0%)', y: 0 }}
-            transition={{ duration: 1.6, ease: EASE, delay: 0.15 }}
+          {/* The flat color shows the letters until the photo arrives. Right padding undoes the negative tracking after the
+              last letter, which would otherwise clip the "c". */}
+          <h1
             style={{ backgroundImage: `url(${PHOTO})` }}
-            className="animate-[about-pan_18s_ease-in-out_infinite_alternate] select-none bg-[length:180%_auto] bg-clip-text bg-center pb-[0.06em] font-heading text-[clamp(4.5rem,24vw,24rem)] font-extrabold leading-[0.82] tracking-[-0.075em] text-transparent [-webkit-background-clip:text] [filter:grayscale(1)_brightness(0.5)_contrast(1.4)]"
+            className="about-word select-none bg-[#a8a39d] bg-[length:180%_auto] bg-clip-text bg-center pb-[0.06em] pr-[0.08em] font-heading text-[clamp(4.5rem,24vw,24rem)] font-extrabold leading-[0.82] tracking-[-0.075em] text-transparent [-webkit-background-clip:text] [filter:grayscale(1)_brightness(0.5)_contrast(1.4)]"
           >
             Morphic
-          </motion.h1>
+          </h1>
         </motion.div>
 
         <motion.div style={{ opacity: introOpacity, y: introY }} className="relative mt-8 grid w-full max-w-6xl gap-6 px-4 sm:mt-10 sm:grid-cols-[1fr_auto] sm:items-end sm:px-6">
-          <FadeUp delay={0.9}>
+          <div className="about-intro">
             <p className="font-heading text-2xl font-extrabold tracking-[-0.03em] text-neutral-950 sm:text-3xl">{copy.heroBy}</p>
             <p className="mt-3 max-w-md text-lg leading-relaxed text-neutral-700">{copy.heroSub}</p>
-          </FadeUp>
-          <FadeUp delay={1.2} className="hidden sm:block">
+          </div>
+          <div className="about-intro hidden sm:block">
             <p className="flex items-center gap-3 text-sm font-semibold text-neutral-500">
               {copy.scrollHint}
               <motion.span
@@ -199,7 +211,7 @@ function ZoomHero({ copy }: { copy: AboutCopy }) {
                 className="block h-10 w-px bg-neutral-400"
               />
             </p>
-          </FadeUp>
+          </div>
         </motion.div>
 
         <motion.div style={{ opacity: statementOpacity, y: statementY }} className="absolute inset-0 flex items-center">
@@ -237,7 +249,7 @@ function Origin({ copy }: { copy: AboutCopy }) {
 }
 
 function InkWord({ word, progress, range }: { word: string; progress: MotionValue<number>; range: [number, number] }) {
-  const color = useTransform(progress, range, ['rgba(9,9,11,0.14)', 'rgba(9,9,11,1)']);
+  const color = useTransform(progress, range, ['rgba(9,9,11,0.46)', 'rgba(9,9,11,1)']);
   return <motion.span style={{ color }}>{word} </motion.span>;
 }
 
@@ -279,7 +291,7 @@ function MissionCard({ index, total, title, body, progress }: { index: number; t
         style={{ scale, top: `calc(${index} * 1.75rem)` }}
         className={`relative flex min-h-[62svh] w-full max-w-6xl origin-top flex-col justify-between gap-10 rounded-[2rem] p-8 shadow-[0_30px_80px_-40px_rgba(9,9,11,0.35)] sm:p-14 ${CARD_TONES[index % CARD_TONES.length]}`}
       >
-        <span className={`font-heading text-[clamp(4rem,10vw,9rem)] font-extrabold leading-none tracking-[-0.06em] ${dark ? 'text-neutral-700' : 'text-neutral-400'}`}>
+        <span className="font-heading text-[clamp(4rem,10vw,9rem)] font-extrabold leading-none tracking-[-0.06em] text-neutral-500">
           {String(index + 1).padStart(2, '0')}
         </span>
         <div className="grid gap-6 lg:grid-cols-[1.2fr_1fr] lg:items-end">
@@ -310,7 +322,7 @@ function Mission({ copy }: { copy: AboutCopy }) {
 }
 
 function ValueLine({ title, sub, progress, range }: { title: string; sub: string; progress: MotionValue<number>; range: [number, number] }) {
-  const color = useTransform(progress, range, ['#d4d4d8', '#09090b']);
+  const color = useTransform(progress, range, ['#8b8b91', '#09090b']);
   const subOpacity = useTransform(progress, range, [0, 1]);
   const x = useTransform(progress, range, [32, 0]);
   return (
@@ -388,7 +400,7 @@ export default function AboutView({ copy }: { copy: AboutCopy }) {
 
   return (
     <MotionConfig reducedMotion="user">
-      <style>{'@keyframes about-pan{from{background-position:20% 40%}to{background-position:80% 60%}}'}</style>
+      <style>{HERO_CSS}</style>
       <motion.div aria-hidden="true" style={{ scaleX: scrollYProgress }} className="fixed inset-x-0 top-0 z-[60] h-[3px] origin-left bg-neutral-950" />
 
       <ZoomHero copy={copy} />

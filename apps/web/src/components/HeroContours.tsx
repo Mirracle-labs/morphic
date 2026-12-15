@@ -1,17 +1,23 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import still from '@/data/hero-contours.json';
 
 // Morphic = shapes that morph. The hero background is a topographic contour field
 // of slowly drifting noise; the lines bend and brighten around the pointer.
-// One WebGL2 fragment shader, paused offscreen. Its drift is slow, so it runs under reduced motion too.
+// The server renders the field's first frame as SVG, so the stage is never empty. Once the page
+// is idle, one WebGL2 fragment shader picks up from that same frame; it pauses offscreen.
+// Its drift is slow, so it runs under reduced motion too.
 
 const VERT = `#version 300 es
 in vec2 p;
 void main() { gl_Position = vec4(p, 0.0, 1.0); }`;
 
+// scripts/build-hero-contours.mjs repeats hash/noise/fbm and the band maths to draw the still: change both.
+// The hash is integer-only because sin()-based hashes differ between GPUs, and the still has to match all of them.
 const FRAG = `#version 300 es
 precision highp float;
+precision highp int;
 uniform vec2 uRes;
 uniform float uTime;
 uniform vec2 uMouse;
@@ -19,8 +25,12 @@ uniform float uMouseOn;
 out vec4 o;
 
 vec2 hash(vec2 p) {
-  p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
-  return -1.0 + 2.0 * fract(sin(p) * 43758.5453123);
+  ivec2 i = ivec2(p);
+  uint n = (uint(i.x) * 1597334677u) ^ (uint(i.y) * 3812015801u);
+  n = (n ^ (n >> 15u)) * 2246822519u;
+  n = (n ^ (n >> 13u)) * 3266489917u;
+  n ^= n >> 16u;
+  return vec2(float(n & 0xffffu), float(n >> 16u)) / 32767.5 - 1.0;
 }
 
 float noise(vec2 p) {
@@ -69,6 +79,10 @@ void main() {
   o = vec4(vec3(a), a);
 }`;
 
+// The shader's "quiet behind the copy" falloff, as a mask for the still.
+const QUIET = 'radial-gradient(55% 36.7% at 50% 45%, rgb(0 0 0 / 0.3) 9%, rgb(0 0 0 / 0.65) 55%, #000 100%)';
+const STILL_STYLE: CSSProperties = { maskImage: QUIET, WebkitMaskImage: QUIET };
+
 function compile(gl: WebGL2RenderingContext, type: number, src: string) {
   const s = gl.createShader(type)!;
   gl.shaderSource(s, src);
@@ -76,112 +90,169 @@ function compile(gl: WebGL2RenderingContext, type: number, src: string) {
   return s;
 }
 
+/** Run `task` once the page has loaded and the main thread is free. Returns a cancel function. */
+function whenIdle(task: () => void): () => void {
+  let cancel = () => {};
+  const queue = () => {
+    // Safari has no requestIdleCallback.
+    if (typeof window.requestIdleCallback === 'function') {
+      const id = window.requestIdleCallback(task, { timeout: 2000 });
+      cancel = () => window.cancelIdleCallback(id);
+    } else {
+      const id = window.setTimeout(task, 200);
+      cancel = () => window.clearTimeout(id);
+    }
+  };
+  if (document.readyState === 'complete') queue();
+  else window.addEventListener('load', queue, { once: true });
+  return () => {
+    window.removeEventListener('load', queue);
+    cancel();
+  };
+}
+
+/** Draw the live field on `canvas`. Returns a stop function, or undefined without WebGL2. */
+function startField(canvas: HTMLCanvasElement, onFirstDraw: () => void): (() => void) | undefined {
+  const gl = canvas.getContext('webgl2', { antialias: false, alpha: true });
+  if (!gl) return;
+
+  const prog = gl.createProgram()!;
+  gl.attachShader(prog, compile(gl, gl.VERTEX_SHADER, VERT));
+  gl.attachShader(prog, compile(gl, gl.FRAGMENT_SHADER, FRAG));
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) return;
+  gl.useProgram(prog);
+
+  // One oversized triangle covers the viewport.
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(prog, 'p');
+  gl.enableVertexAttribArray(loc);
+  gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+
+  const uRes = gl.getUniformLocation(prog, 'uRes');
+  const uTime = gl.getUniformLocation(prog, 'uTime');
+  const uMouse = gl.getUniformLocation(prog, 'uMouse');
+  const uMouseOn = gl.getUniformLocation(prog, 'uMouseOn');
+
+  const host = canvas.parentElement!;
+  const mouse = { x: 0.5, y: 0.5, tx: 0.5, ty: 0.5, on: 0, ton: 0 };
+  let frame = 0;
+  let visible = true;
+  let start = 0; // set by the first draw, so the field begins exactly at the still
+
+  // Perf budget: the field is soft background texture.
+  // On mobile screens, render at 0.45x scale (hardware bilinear upscaled by GPU) and ~24fps (42ms).
+  // This maintains the exact same slow drifting contour visual while cutting GPU fillrate by ~65%.
+  const isMobile = window.innerWidth < 768;
+  const RENDER_SCALE = isMobile ? 0.45 : 0.75;
+  const FRAME_MS = isMobile ? 42 : 33;
+  let lastDraw = 0;
+
+  const resize = () => {
+    const dpr = Math.min(window.devicePixelRatio || 1, 1) * RENDER_SCALE;
+    canvas.width = Math.round(canvas.clientWidth * dpr);
+    canvas.height = Math.round(canvas.clientHeight * dpr);
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.uniform2f(uRes, canvas.width, canvas.height);
+  };
+
+  const draw = (time: number) => {
+    mouse.x += (mouse.tx - mouse.x) * 0.08;
+    mouse.y += (mouse.ty - mouse.y) * 0.08;
+    mouse.on += (mouse.ton - mouse.on) * 0.06;
+    gl.uniform1f(uTime, time);
+    gl.uniform2f(uMouse, mouse.x, mouse.y);
+    gl.uniform1f(uMouseOn, mouse.on);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  };
+
+  const loop = () => {
+    frame = 0;
+    if (!visible || document.hidden) return;
+    const now = performance.now();
+    if (now - lastDraw >= FRAME_MS) {
+      lastDraw = now;
+      if (!start) {
+        start = now;
+        onFirstDraw();
+      }
+      draw((now - start) / 1000);
+    }
+    frame = requestAnimationFrame(loop);
+  };
+  const kick = () => {
+    if (!frame && visible && !document.hidden) frame = requestAnimationFrame(loop);
+  };
+
+  const onMove = (e: PointerEvent) => {
+    if (e.pointerType !== 'mouse') return;
+    const r = canvas.getBoundingClientRect();
+    mouse.tx = (e.clientX - r.left) / r.width;
+    mouse.ty = 1 - (e.clientY - r.top) / r.height;
+    mouse.ton = 1;
+  };
+  const onLeave = () => {
+    mouse.ton = 0;
+  };
+
+  const ro = new ResizeObserver(resize);
+  ro.observe(canvas);
+  const io = new IntersectionObserver(([entry]) => {
+    visible = entry.isIntersecting;
+    kick();
+  });
+  io.observe(canvas);
+  document.addEventListener('visibilitychange', kick);
+  host.addEventListener('pointermove', onMove);
+  host.addEventListener('pointerleave', onLeave);
+  resize();
+  kick();
+
+  return () => {
+    cancelAnimationFrame(frame);
+    ro.disconnect();
+    io.disconnect();
+    document.removeEventListener('visibilitychange', kick);
+    host.removeEventListener('pointermove', onMove);
+    host.removeEventListener('pointerleave', onLeave);
+  };
+}
+
 export default function HeroContours({ className = '' }: { className?: string }) {
   const ref = useRef<HTMLCanvasElement>(null);
+  const [live, setLive] = useState(false);
 
   useEffect(() => {
     const canvas = ref.current;
-    const gl = canvas?.getContext('webgl2', { antialias: false, alpha: true });
-    if (!canvas || !gl) return; // No WebGL2: the stage stays solid black.
-
-    const prog = gl.createProgram()!;
-    gl.attachShader(prog, compile(gl, gl.VERTEX_SHADER, VERT));
-    gl.attachShader(prog, compile(gl, gl.FRAGMENT_SHADER, FRAG));
-    gl.linkProgram(prog);
-    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) return;
-    gl.useProgram(prog);
-
-    // One oversized triangle covers the viewport.
-    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
-    const loc = gl.getAttribLocation(prog, 'p');
-    gl.enableVertexAttribArray(loc);
-    gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-
-    const uRes = gl.getUniformLocation(prog, 'uRes');
-    const uTime = gl.getUniformLocation(prog, 'uTime');
-    const uMouse = gl.getUniformLocation(prog, 'uMouse');
-    const uMouseOn = gl.getUniformLocation(prog, 'uMouseOn');
-
-    const host = canvas.parentElement!;
-    const mouse = { x: 0.5, y: 0.5, tx: 0.5, ty: 0.5, on: 0, ton: 0 };
-    let frame = 0;
-    let visible = true;
-    const start = performance.now();
-
-    // Perf budget: the field is soft background texture.
-    // On mobile screens, render at 0.45x scale (hardware bilinear upscaled by GPU) and ~24fps (42ms).
-    // This maintains the exact same slow drifting contour visual while cutting GPU fillrate by ~65%.
-    const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
-    const RENDER_SCALE = isMobile ? 0.45 : 0.75;
-    const FRAME_MS = isMobile ? 42 : 33;
-    let lastDraw = 0;
-
-    const resize = () => {
-      const dpr = Math.min(window.devicePixelRatio || 1, 1) * RENDER_SCALE;
-      canvas.width = Math.round(canvas.clientWidth * dpr);
-      canvas.height = Math.round(canvas.clientHeight * dpr);
-      gl.viewport(0, 0, canvas.width, canvas.height);
-      gl.uniform2f(uRes, canvas.width, canvas.height);
-    };
-
-    const draw = (time: number) => {
-      mouse.x += (mouse.tx - mouse.x) * 0.08;
-      mouse.y += (mouse.ty - mouse.y) * 0.08;
-      mouse.on += (mouse.ton - mouse.on) * 0.06;
-      gl.uniform1f(uTime, time);
-      gl.uniform2f(uMouse, mouse.x, mouse.y);
-      gl.uniform1f(uMouseOn, mouse.on);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
-    };
-
-    const loop = () => {
-      frame = 0;
-      if (!visible || document.hidden) return;
-      const now = performance.now();
-      if (now - lastDraw >= FRAME_MS) {
-        lastDraw = now;
-        draw((now - start) / 1000);
-      }
-      frame = requestAnimationFrame(loop);
-    };
-    const kick = () => {
-      if (!frame && visible && !document.hidden) frame = requestAnimationFrame(loop);
-    };
-
-    const onMove = (e: PointerEvent) => {
-      if (e.pointerType !== 'mouse') return;
-      const r = canvas.getBoundingClientRect();
-      mouse.tx = (e.clientX - r.left) / r.width;
-      mouse.ty = 1 - (e.clientY - r.top) / r.height;
-      mouse.ton = 1;
-    };
-    const onLeave = () => {
-      mouse.ton = 0;
-    };
-
-    const ro = new ResizeObserver(resize);
-    ro.observe(canvas);
-    const io = new IntersectionObserver(([entry]) => {
-      visible = entry.isIntersecting;
-      kick();
+    if (!canvas) return;
+    let stop: (() => void) | undefined;
+    const cancel = whenIdle(() => {
+      stop = startField(canvas, () => setLive(true));
     });
-    io.observe(canvas);
-    document.addEventListener('visibilitychange', kick);
-    host.addEventListener('pointermove', onMove);
-    host.addEventListener('pointerleave', onLeave);
-    resize();
-    kick();
-
     return () => {
-      cancelAnimationFrame(frame);
-      ro.disconnect();
-      io.disconnect();
-      document.removeEventListener('visibilitychange', kick);
-      host.removeEventListener('pointermove', onMove);
-      host.removeEventListener('pointerleave', onLeave);
+      cancel();
+      stop?.();
     };
   }, []);
 
-  return <canvas ref={ref} aria-hidden="true" className={className} />;
+  const layer = `absolute inset-0 transition-opacity duration-700 ${className}`;
+  return (
+    <>
+      <svg
+        aria-hidden="true"
+        viewBox={`0 0 ${still.width} ${still.height}`}
+        preserveAspectRatio="xMinYMid slice"
+        fill="none"
+        stroke="#fff"
+        strokeLinejoin="round"
+        style={STILL_STYLE}
+        className={`${layer} [stroke-width:3px] md:[stroke-width:2px] ${live ? 'opacity-0' : ''}`}
+      >
+        <path d={still.minor} strokeOpacity={0.11} vectorEffect="non-scaling-stroke" />
+        <path d={still.major} strokeOpacity={0.32} vectorEffect="non-scaling-stroke" />
+      </svg>
+      <canvas ref={ref} aria-hidden="true" className={`${layer} ${live ? '' : 'opacity-0'}`} />
+    </>
+  );
 }

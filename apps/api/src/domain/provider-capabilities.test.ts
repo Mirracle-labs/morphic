@@ -103,17 +103,19 @@ test('Phase4 caps: Anthropic tools and image blocks are detected', () => {
   );
 });
 
-test('Phase4 caps: legacy claims are permissive unless explicitly denied', () => {
+test('Phase4 caps: legacy claims allow tools unless denied and images only when claimed', () => {
   assert.deepEqual(legacyCapabilities(['coding', 'reasoning']), {
     supportsTools: true,
-    supportsVision: true,
+    supportsVision: false,
     supportsReasoning: true,
   });
   assert.deepEqual(legacyCapabilities([]), {
     supportsTools: true,
-    supportsVision: true,
+    supportsVision: false,
     supportsReasoning: false,
   });
+  for (const claim of ['vision', 'Multimodal']) assert.equal(legacyCapabilities([claim]).supportsVision, true, claim);
+  assert.equal(legacyCapabilities(['vision', 'no-vision']).supportsVision, false, 'an explicit denial wins');
   assert.deepEqual(legacyCapabilities(['no-tools', 'no-vision']), {
     supportsTools: false,
     supportsVision: false,

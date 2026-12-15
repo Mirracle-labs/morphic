@@ -7,7 +7,7 @@ import { anthropicError } from '@morphic/shared/anthropic';
 import { checkRateLimit, trackConcurrency, releaseConcurrency } from '../ratelimit';
 import { getTrustedClientIp } from '../lib/ip';
 import { getInternalCallContext } from '../lib/internal-context';
-import { concurrencySlotTtlSeconds } from '../lib/redis-store';
+import { concurrencySlotTtlSeconds } from '../lib/infra/redis-store';
 
 export interface AuthedKey {
   keyId: string;

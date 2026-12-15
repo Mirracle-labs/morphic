@@ -2,7 +2,7 @@ import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { app } from '../app';
-import { db, schema as s } from '@morphic/db';
+import { db, withTransaction, schema as s } from '@morphic/db';
 import { markPaymentIfOpen, getBalance } from '@morphic/db/billing';
 import {
   verifyCallbackSignature,
@@ -11,9 +11,9 @@ import {
   assertDuitkuConfig,
   DUITKU_PRIMARY_PAYMENT_METHOD,
   DUITKU_BACKUP_PAYMENT_METHOD,
-} from '../lib/duitku';
+} from '../lib/payments/duitku';
 import { ALLOWED_DUITKU_PAYMENT_METHODS } from '../handlers/payments';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { IDR_PER_USD } from '@morphic/shared/credits';
 
 function md5(data: string): string {
@@ -783,7 +783,7 @@ test('PayPal capture rejects payment on amount or currency mismatch', { timeout:
 
 test('Gift card: paid gift mints a single-use code instead of crediting the buyer; refund freezes it', async () => {
   const { processPaymentSuccess } = await import('@morphic/db/billing');
-  const { transitionPayment } = await import('../lib/payment-state');
+  const { transitionPayment } = await import('../lib/payments/payment-state');
   const runId = Date.now();
 
   const [user] = await db
@@ -833,6 +833,103 @@ test('Gift card: paid gift mints a single-use code instead of crediting the buye
   assert.equal(codes.length, 1);
 
   await transitionPayment(payment.id, ['paid'], 'refunded');
-  const [frozen] = await db.select().from(s.redeemCodes).where(eq(s.redeemCodes.id, code!.id));
-  assert.equal(frozen!.active, false, 'refund must freeze the gift code');
+  assert.deepEqual(await redeemAsNewUser(code!.code), { status: 400, code: 'invalid_code' }, 'refund must freeze the gift code');
+});
+
+/** Redeems through the API as a fresh user, so per-user limits never interfere. */
+async function redeemAsNewUser(code: string): Promise<{ status: number; code?: string }> {
+  const tag = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const [user] = await db.insert(s.users).values({ name: 'Gift Recipient', email: `recipient-${tag}@test.dev` }).returning();
+  const token = `test_recipient_${tag}`;
+  await db.insert(s.sessions).values({ userId: user!.id, token, expiresAt: new Date(Date.now() + 3600_000) });
+  const res = await app.request('/v1/redeem', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ code }),
+  });
+  return { status: res.status, code: ((await res.json()) as any).error?.code };
+}
+
+/** A paid gift card with its minted code. `setActive` is what the admin Enable/Disable button writes. */
+async function paidGift() {
+  const { processPaymentSuccess } = await import('@morphic/db/billing');
+  const { transitionPayment } = await import('../lib/payments/payment-state');
+  const tag = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const [buyer] = await db.insert(s.users).values({ name: 'Gift Buyer', email: `buyer-${tag}@test.dev` }).returning();
+  const [payment] = await db
+    .insert(s.payments)
+    .values({ userId: buyer!.id, provider: 'duitku', externalId: `morphic-gift-${tag}`, amountCents: 50000, currency: 'IDR', credits: 25000, status: 'pending' })
+    .returning();
+  await db.insert(s.giftCards).values({ paymentId: payment!.id, purchaserId: buyer!.id, design: 'ember' });
+  await processPaymentSuccess(payment!.id);
+  const [gift] = await db.select().from(s.giftCards).where(eq(s.giftCards.paymentId, payment!.id));
+  const [code] = await db.select().from(s.redeemCodes).where(eq(s.redeemCodes.id, gift!.redeemCodeId!));
+  return {
+    paymentId: payment!.id,
+    code: code!.code,
+    setActive: (active: boolean) => db.update(s.redeemCodes).set({ active }).where(eq(s.redeemCodes.id, code!.id)),
+    dispute: () => transitionPayment(payment!.id, ['paid'], 'disputed'),
+    winDispute: () => transitionPayment(payment!.id, ['disputed'], 'paid'),
+  };
+}
+
+const refused = { status: 400, code: 'invalid_code' };
+
+test('Gift card: an admin disable survives a dispute that is resolved back to paid', async () => {
+  const gift = await paidGift();
+  await gift.setActive(false);
+  await gift.dispute();
+  await gift.winDispute();
+  assert.deepEqual(await redeemAsNewUser(gift.code), refused);
+  await gift.setActive(true);
+  assert.equal((await redeemAsNewUser(gift.code)).status, 200, 'an explicit enable works');
+});
+
+test('Gift card: a partially refunded payment blocks the code although the payment stays paid', async () => {
+  const gift = await paidGift();
+  // What a partial refund leaves behind: the amount accrues and the status does not move.
+  await db.update(s.payments).set({ refundedAmountMinorUnits: 1 }).where(eq(s.payments.id, gift.paymentId));
+  assert.deepEqual(await redeemAsNewUser(gift.code), refused);
+  await gift.setActive(true);
+  assert.deepEqual(await redeemAsNewUser(gift.code), refused, 'the admin switch does not unlock it');
+});
+
+test('Gift card: enabling a code does not unlock it while its payment is disputed', async () => {
+  const gift = await paidGift();
+  await gift.dispute();
+  await gift.setActive(true);
+  assert.deepEqual(await redeemAsNewUser(gift.code), refused);
+});
+
+test('Gift card: an untouched code is refused during a dispute and works once the dispute is won', async () => {
+  const gift = await paidGift();
+  await gift.dispute();
+  assert.deepEqual(await redeemAsNewUser(gift.code), refused);
+  await gift.winDispute();
+  assert.equal((await redeemAsNewUser(gift.code)).status, 200);
+});
+
+async function untilRedeemWaitsForLock(): Promise<void> {
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    const result = (await db.execute(sql`
+      select count(*)::int as n from pg_stat_activity
+      where datname = current_database() and wait_event_type = 'Lock' and query like '%"gift_cards"%for share%'
+    `)) as any;
+    if (((result.rows ?? result)[0]?.n ?? 0) > 0) return;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.fail('the redeem never waited for the payment lock');
+}
+
+test('Gift card: a redeem arriving while a dispute is still committing waits for it and is refused', async () => {
+  const gift = await paidGift();
+  let pending!: ReturnType<typeof redeemAsNewUser>;
+  await withTransaction(async (tx) => {
+    await tx.update(s.payments).set({ status: 'disputed' }).where(eq(s.payments.id, gift.paymentId));
+    pending = redeemAsNewUser(gift.code);
+    // Commit only once the redeem is seen queueing for the lock, so it cannot simply arrive late and pass.
+    await untilRedeemWaitsForLock();
+  });
+  assert.deepEqual(await pending, refused);
 });

@@ -15,7 +15,7 @@ import { request as httpRequest, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { serve } from '@hono/node-server';
 import { db, schema as s } from '@morphic/db';
-import { grantCredits } from '@morphic/db/billing';
+import { grantCredits, reserve } from '@morphic/db/billing';
 import { eq, inArray } from 'drizzle-orm';
 import {
   contentChunk,
@@ -24,6 +24,7 @@ import {
   serveMode,
   startMockUpstream,
   streamChunks,
+  writeSse,
   type MockUpstream,
   type MockUpstreamMode,
 } from '../test-helpers/mock-upstream';
@@ -38,6 +39,7 @@ process.env.CB_OPEN_DURATION_MS = '60000';
 
 const { app } = await import('../app');
 const { invalidateRouterCache } = await import('../domain/router');
+const { drainSettlements } = await import('../domain/completion');
 const { checkCircuit, setCircuitStoreForTests } = await import('../domain/circuit-breaker');
 
 const gateway = serve({ fetch: app.fetch, port: 0, hostname: '127.0.0.1' });
@@ -285,9 +287,162 @@ async function requestLogFor(userId: string, timeoutMs = 10_000) {
   throw new Error('request log was not written');
 }
 
+async function requestLogsFor(userId: string, count: number, timeoutMs = 10_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const rows = await db.select().from(s.requestLogs).where(eq(s.requestLogs.userId, userId));
+    if (rows.length >= count) return rows;
+    await delay(100);
+  }
+  throw new Error(`expected ${count} request logs`);
+}
+
 async function reservationsFor(userId: string) {
   return db.select().from(s.reservations).where(eq(s.reservations.userId, userId));
 }
+
+test('402 distinguishes empty and held credit budgets on Anthropic Messages', async () => {
+  const provider = await mkProvider('http://credit-refusal.upstream.test');
+  const model = await mkModel(provider.id);
+  process.env.ANTHROPIC_DEFAULT_MODEL = model.publicModelId;
+  const empty = await mkUser(0);
+  const body = { model: 'claude-sonnet-4-5', max_tokens: 50, messages: userMsg };
+
+  const emptyResponse = await messages(empty.rawKey, body);
+  assert.equal(emptyResponse.status, 402);
+  assert.equal(emptyResponse.headers.get('retry-after'), null);
+  const emptyJson = (await emptyResponse.json()) as { error: { type: string; message: string } };
+  assert.equal(emptyJson.error.type, 'invalid_request_error');
+  assert.equal(emptyJson.error.message, 'Not enough credits: this request needs 51 credits and 0 are available.');
+
+  const held = await mkUser(150);
+  await reserve({
+    userId: held.user.id,
+    apiKeyId: held.apiKeyId,
+    model: {
+      id: model.id,
+      contextLength: model.contextLength,
+      pricing: { inputCreditsPer1m: model.inputCreditsPer1m, outputCreditsPer1m: model.outputCreditsPer1m },
+    },
+    promptTokens: 0,
+    requestedMaxTokens: 125,
+    requestId: `held-${uid()}`,
+  });
+
+  const heldResponse = await messages(held.rawKey, body);
+  assert.equal(heldResponse.status, 402);
+  assert.equal(heldResponse.headers.get('retry-after'), '5');
+  const heldJson = (await heldResponse.json()) as { error: { type: string; message: string } };
+  assert.equal(heldJson.error.type, 'invalid_request_error');
+  assert.equal(
+    heldJson.error.message,
+    'Your other requests are holding credits: this one needs 51 and 25 are free. Retry when they finish. You can also lower the output token limit.',
+  );
+
+  const emptyLogs = await requestLogsFor(empty.user.id, 1);
+  assert.equal(emptyLogs[0]!.errorType, 'insufficient_credits');
+  const heldLogs = await requestLogsFor(held.user.id, 1);
+  assert.equal(heldLogs[0]!.errorType, 'in_flight_budget_exhausted');
+});
+
+test('speculative Anthropic stream: a held-budget refusal uses invalid_request_error', async () => {
+  const previousSpeculative = process.env.SPECULATIVE_DISPATCH;
+  process.env.SPECULATIVE_DISPATCH = 'true';
+  let upstreamCalls = 0;
+  let markStreamStarted!: () => void;
+  const streamStarted = new Promise<void>((resolve) => {
+    markStreamStarted = resolve;
+  });
+  const upstream = await startMockUpstream(async (_req, res) => {
+    upstreamCalls += 1;
+    if (upstreamCalls === 1) {
+      await serveMode(res, 'ok');
+      return;
+    }
+    openSse(res);
+    writeSse(res, contentChunk('partial output'));
+    markStreamStarted();
+    await new Promise<void>((resolve) => res.once('close', resolve));
+  });
+  const provider = await mkProvider(upstream.baseUrl);
+  const model = await mkModel(provider.id);
+  process.env.ANTHROPIC_DEFAULT_MODEL = model.publicModelId;
+  const { user, rawKey, apiKeyId } = await mkUser(300);
+  const pricing = { inputCreditsPer1m: model.inputCreditsPer1m, outputCreditsPer1m: model.outputCreditsPer1m };
+
+  let releaseBalance: () => void = () => {};
+  let markBalanceLocked!: () => void;
+  const balanceLocked = new Promise<void>((resolve) => {
+    markBalanceLocked = resolve;
+  });
+  const balanceReleased = new Promise<void>((resolve) => {
+    releaseBalance = resolve;
+  });
+  let lockTransaction: Promise<unknown> | null = null;
+
+  try {
+    const warm = await messages(rawKey, {
+      model: 'claude-sonnet-4-5',
+      max_tokens: 5,
+      messages: userMsg,
+    });
+    assert.equal(warm.status, 200);
+    await warm.text();
+    await drainSettlements();
+    await reserve({
+      userId: user.id,
+      apiKeyId,
+      model: { id: model.id, contextLength: model.contextLength, pricing },
+      promptTokens: 0,
+      requestedMaxTokens: 250,
+      requestId: `held-anthropic-stream-${uid()}`,
+    });
+
+    lockTransaction = db.transaction(async (tx) => {
+      await tx.select({ userId: s.balances.userId }).from(s.balances).where(eq(s.balances.userId, user.id)).for('update');
+      markBalanceLocked();
+      await balanceReleased;
+    });
+    await balanceLocked;
+    const pendingResponse = messages(rawKey, {
+      model: 'claude-sonnet-4-5',
+      max_tokens: 100,
+      messages: userMsg,
+      stream: true,
+    });
+    await streamStarted;
+    const response = await pendingResponse;
+    assert.equal(response.status, 200);
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    const first = await reader.read();
+    assert.equal(first.done, false);
+    const chunks = [decoder.decode(first.value)];
+    releaseBalance();
+    await lockTransaction;
+    while (true) {
+      const read = await reader.read();
+      if (read.done) break;
+      chunks.push(decoder.decode(read.value));
+    }
+    const text = chunks.join('');
+    assert.match(text, /partial output/);
+    assert.match(text, /event: error/);
+    assert.match(text, /"type":"invalid_request_error"/);
+    assert.match(text, /Your other requests are holding credits: this one needs 101 and 45 are free/);
+    assert.doesNotMatch(text, /"type":"api_error"|upstream provider error/);
+    const logs = await requestLogsFor(user.id, 2);
+    assert.ok(logs.some((log) => log.errorType === 'in_flight_budget_exhausted'));
+  } finally {
+    if (lockTransaction) {
+      releaseBalance();
+      await lockTransaction;
+    }
+    await upstream.close().catch(() => {});
+    if (previousSpeculative === undefined) delete process.env.SPECULATIVE_DISPATCH;
+    else process.env.SPECULATIVE_DISPATCH = previousSpeculative;
+  }
+});
 
 // ── Tests ───────────────────────────────────────────────────────────────────
 
@@ -368,9 +523,8 @@ test('Phase3: all candidates exhausted returns the terminal Anthropic envelope (
         max_tokens: 20,
         messages: userMsg,
       });
-      // AGENTS.md Phase 3 says "all fail -> 503", but the more specific Phase 2.3
-      // mapping (5xx -> api_error/overloaded_error) is what the route implements and
-      // what Phase 2 froze. This test documents the actual behavior; see the report.
+      // Every candidate failing keeps the upstream error mapping (500 api_error or 529);
+      // 503 is only for the case where no candidate can be tried at all.
       assert.equal(res.status, 500);
       const text = await res.text();
       const body = JSON.parse(text) as { type: string; error: { type: string; message: string } };
@@ -420,7 +574,7 @@ test('Phase3: all circuits open is 503 provider_unavailable with a clamped Retry
     };
     assert.equal(body.type, 'error');
     assert.equal(body.error.type, 'api_error');
-    assert.equal(body.error.message, 'provider unavailable');
+    assert.equal(body.error.message, 'The model is temporarily unavailable. Please retry.');
     const retryAfter = Number(res.headers.get('retry-after'));
     assert.ok(Number.isInteger(retryAfter), 'Retry-After is an integer number of seconds');
     assert.ok(retryAfter >= 1 && retryAfter <= 120, `Retry-After ${retryAfter} is clamped`);
@@ -501,6 +655,8 @@ test('Phase3: an upstream cut mid-stream is partial by default and error when re
     assert.equal(firstRes.status, 200);
     const firstText = await firstRes.text();
     assert.ok(firstText.includes('ok'), 'the delivered chunk reached the client');
+    assert.match(firstText, /upstream provider error/);
+    assert.doesNotMatch(firstText, /provider_timeout/);
     assert.equal(firstText.includes('message_stop'), false, 'a broken stream does not complete');
 
     const partial = await usageRow(first.user.id);
@@ -676,3 +832,65 @@ function streamAndMaybeAbort({
     req.end(JSON.stringify(body));
   });
 }
+
+test('Phase3: idle upstream stream returns api_error and logs only safe break metadata', async () => {
+  const previousIdleTimeout = process.env.UPSTREAM_STREAM_IDLE_TIMEOUT_MS;
+  const previousDefaultModel = process.env.ANTHROPIC_DEFAULT_MODEL;
+  process.env.UPSTREAM_STREAM_IDLE_TIMEOUT_MS = '200';
+  const prompt = 'private Anthropic prompt';
+  const upstreamText = 'private Anthropic upstream';
+  const upstream = await startMockUpstream(async (_req, res) => {
+    openSse(res);
+    writeSse(res, contentChunk(upstreamText));
+    await new Promise<void>((resolve) => res.once('close', resolve));
+  });
+  const provider = await mkProvider(upstream.baseUrl);
+  const model = await mkModel(provider.id);
+  process.env.ANTHROPIC_DEFAULT_MODEL = model.publicModelId;
+  const { user, rawKey } = await mkUser();
+  const warnings: unknown[][] = [];
+  const originalWarn = console.warn;
+  console.warn = (...args: unknown[]) => warnings.push(args);
+
+  try {
+    await withUpstream(upstream, async () => {
+      const response = await messages(rawKey, {
+        model: 'claude-sonnet-4-5',
+        max_tokens: 50,
+        stream: true,
+        messages: [{ role: 'user', content: prompt }],
+      });
+      assert.equal(response.status, 200);
+      const text = await response.text();
+      assert.match(text, /The model sent no data for 0\.2 seconds, so the response was cut\. Retry, or ask for a smaller output\./);
+      assert.match(text, /api_error/);
+
+      await drainSettlements();
+      const log = await requestLogFor(user.id);
+      assert.equal(log.status, 'partial');
+      assert.equal(log.errorType, 'stream_idle_timeout');
+
+      const requestId = response.headers.get('x-request-id');
+      const streamWarnings = warnings.filter((args) => args[0] === '[gateway] upstream stream broke');
+      assert.equal(streamWarnings.length, 1);
+      assert.deepEqual(streamWarnings[0]?.[1], {
+        requestId,
+        model: model.publicModelId,
+        provider: provider.name,
+        reason: 'idle_timeout',
+        idleMs: 200,
+        outputTokens: Math.ceil(upstreamText.length / 4),
+      });
+      const serialized = JSON.stringify(streamWarnings[0]?.[1]);
+      for (const sensitive of [rawKey, prompt, upstreamText, 'sk-test']) {
+        assert.equal(serialized.includes(sensitive), false, `${sensitive} must not appear in the warning`);
+      }
+    });
+  } finally {
+    console.warn = originalWarn;
+    if (previousIdleTimeout === undefined) delete process.env.UPSTREAM_STREAM_IDLE_TIMEOUT_MS;
+    else process.env.UPSTREAM_STREAM_IDLE_TIMEOUT_MS = previousIdleTimeout;
+    if (previousDefaultModel === undefined) delete process.env.ANTHROPIC_DEFAULT_MODEL;
+    else process.env.ANTHROPIC_DEFAULT_MODEL = previousDefaultModel;
+  }
+});

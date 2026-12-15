@@ -53,6 +53,20 @@ test('finalizer: fail() returns a sanitized error chunk followed by [DONE]', () 
   assert.equal(f.done, true);
 });
 
+test('finalizer: fail(payload) sends the selected sanitized billing error followed by [DONE]', () => {
+  const f = createOpenAiStreamFinalizer();
+  const payload = {
+    error: {
+      message: 'Your other requests are holding credits.',
+      type: 'insufficient_credits',
+      code: 'in_flight_budget_exhausted',
+    },
+  };
+  const out = f.fail(payload);
+  assert.ok(out.startsWith(`data: ${JSON.stringify(payload)}\n\n`));
+  assert.ok(out.endsWith('data: [DONE]\n\n'));
+});
+
 test('startHeartbeat: writes after each idle interval and stops cleanly', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let count = 0;

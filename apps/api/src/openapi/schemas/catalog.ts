@@ -60,6 +60,10 @@ export const CatalogModelItemSchema = z
     circuitBreakerState: CircuitBreakerStateSchema.nullable().openapi({
       description: 'Real-time upstream health status',
     }),
+    ready: z.boolean().openapi({
+      description: 'True when an active provider with a credential can serve this model now',
+      example: true,
+    }),
   })
   .openapi('CatalogModelItem');
 

@@ -28,7 +28,7 @@ export interface OpenAiStreamFinalizer {
   /** Text to append when the upstream ended; adds `[DONE]` if missing. */
   end(): string;
   /** Sanitized error chunk plus `[DONE]` for a mid-stream failure. */
-  fail(): string;
+  fail(payload?: typeof STREAM_ERROR_PAYLOAD): string;
   readonly done: boolean;
 }
 
@@ -55,10 +55,10 @@ export function createOpenAiStreamFinalizer(): OpenAiStreamFinalizer {
       const prefix = lastChar && lastChar !== '\n' ? '\n' : '';
       return `${prefix}data: [DONE]\n\n`;
     },
-    fail() {
+    fail(payload = STREAM_ERROR_PAYLOAD) {
       buffer = '';
       done = true;
-      return `data: ${JSON.stringify(STREAM_ERROR_PAYLOAD)}\n\ndata: [DONE]\n\n`;
+      return `data: ${JSON.stringify(payload)}\n\ndata: [DONE]\n\n`;
     },
     get done() {
       return done;

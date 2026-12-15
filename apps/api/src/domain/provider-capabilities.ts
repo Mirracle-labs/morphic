@@ -99,7 +99,8 @@ export function legacyCapabilities(claims: unknown): {
     : [];
   return {
     supportsTools: !list.includes('no-tools'),
-    supportsVision: !list.includes('no-vision'),
+    // Images are forwarded only when claimed: a forgotten claim refuses an image instead of failing at the provider.
+    supportsVision: (list.includes('vision') || list.includes('multimodal')) && !list.includes('no-vision'),
     supportsReasoning: list.includes('reasoning'),
   };
 }
@@ -117,7 +118,7 @@ export function supportsRequiredCapabilities(
 /**
  * `tool_choice: required` downgrade signal.
  *
- * Evidence (docs/COMPAT_NOTES.md §4): DeepSeek/ZenMux reasoning models reject
+ * Evidence (docs/api/COMPAT_NOTES.md §4): DeepSeek/ZenMux reasoning models reject
  * `required` with HTTP 400 ("Thinking mode does not support this tool_choice").
  * Capability metadata has no dedicated column for this, so an entry that
  * requires reasoning echo (the observable symptom of that thinking mode) is

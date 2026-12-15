@@ -1,4 +1,5 @@
 import type { AnthropicUsage } from '@morphic/shared/anthropic';
+import type { AnthropicErrorType } from '@morphic/shared/anthropic';
 import { anthropicMessageId, mapStopReason } from './response';
 
 /**
@@ -41,7 +42,7 @@ export interface AnthropicStreamTranslator {
   flush(): string;
   /** `outputTokens` is the estimate used when the upstream never sent usage. */
   finish(outputTokens?: number): string;
-  fail(): string;
+  fail(type?: AnthropicErrorType, message?: string): string;
   readonly done: boolean;
   readonly state: AnthropicStreamState;
 }
@@ -273,12 +274,12 @@ export function createAnthropicStreamTranslator(
       return out;
     },
     finish,
-    fail() {
+    fail(type: AnthropicErrorType = 'api_error', message = 'upstream provider error') {
       if (done) return '';
       done = true;
       return event('error', {
         type: 'error',
-        error: { type: 'api_error', message: 'upstream provider error' },
+        error: { type, message },
       });
     },
     get done() {

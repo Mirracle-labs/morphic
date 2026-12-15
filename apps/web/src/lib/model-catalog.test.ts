@@ -14,7 +14,7 @@ const live = (publicModelId: string, description: string | null = null): LiveMod
 });
 
 test('buildCatalog lists database models only, enriched by exact snapshot matches', () => {
-  const out = buildCatalog([snap('deepseek/deepseek-v4-pro'), snap('deepseek/deepseek-v4-flash', ['ds-flash'])], [live('ds-flash'), live('deepseek-v4', 'from db')]);
+  const out = buildCatalog([snap('deepseek/deepseek-v4-pro'), snap('deepseek/deepseek-v4-flash', ['ds-flash'])], [{ ...live('ds-flash'), capabilities: ['vision'] }, live('deepseek-v4', 'from db')]);
   const byId = Object.fromEntries(out.map((m) => [m.id, m]));
   // snapshot-only models never show up
   assert.deepEqual(out.map((m) => m.id), ['ds-flash', 'deepseek-v4']);
@@ -39,9 +39,11 @@ test('modalities are what the gateway routes, not what the upstream model reads'
   assert.deepEqual(gatewayModalities(multi, false), { input: ['text'], output: ['text'] });
   assert.deepEqual(gatewayModalities({ input: ['text'] }, true), { input: ['text'], output: ['text'] });
   assert.deepEqual(gatewayModalities(undefined, true), { input: ['text'], output: ['text'] });
-  // pool rows decide when present; legacy capabilities only deny with no-vision
+  // pool rows decide when present; legacy capabilities must claim vision or multimodal
   assert.equal(gatewayAcceptsImages([], [false, false]), false);
   assert.equal(gatewayAcceptsImages(['no-vision'], [false, true]), true);
-  assert.equal(gatewayAcceptsImages([], []), true);
+  assert.equal(gatewayAcceptsImages([], []), false);
+  assert.equal(gatewayAcceptsImages(['Vision'], []), true);
+  assert.equal(gatewayAcceptsImages(['multimodal', 'no-vision'], []), false);
   assert.equal(gatewayAcceptsImages(['No-Vision'], []), false);
 });

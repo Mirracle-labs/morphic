@@ -4,7 +4,7 @@ import { resolveProviderCredentials } from '@morphic/shared/provider-crypto';
 import { isPoolEnabled } from '@morphic/shared/model-readiness';
 import { normalizeModelId } from '@morphic/shared/models';
 import { checkCircuit, getCircuitState } from './circuit-breaker';
-import { resolveUpstreamTotalTimeoutMs } from '../lib/redis-store';
+import { resolveUpstreamTotalTimeoutMs } from '../lib/infra/redis-store';
 import {
   legacyCapabilities,
   supportsRequiredCapabilities,
@@ -531,8 +531,13 @@ function buildCandidates(
   const candidates = eligible.filter((candidate) =>
     supportsRequiredCapabilities(candidate, required),
   );
-  const unsupportedCapabilities =
-    required.length > 0 && eligible.length > 0 && candidates.length === 0 ? [...required] : [];
+  // Name only what no candidate can do, so an image sent with tools is not blamed on the tools. When each is
+  // covered by a different entry, none is missing on its own and the whole set is what cannot be served.
+  let unsupportedCapabilities: RequiredCapability[] = [];
+  if (eligible.length > 0 && candidates.length === 0) {
+    const missing = required.filter((one) => !eligible.some((candidate) => supportsRequiredCapabilities(candidate, [one])));
+    unsupportedCapabilities = missing.length ? missing : [...required];
+  }
 
   return { candidates, unsupportedCapabilities };
 }
@@ -808,11 +813,7 @@ export interface UpstreamRequest {
   ttfbTimeoutMs?: number;
 }
 
-export interface IAiProviderAdapter {
-  dispatchRequest(req: UpstreamRequest): Promise<Response>;
-}
-
-export class OpenAiCompatibleAdapter implements IAiProviderAdapter {
+export class OpenAiCompatibleAdapter {
   async dispatchRequest(req: UpstreamRequest): Promise<Response> {
     const { route, body, stream } = req;
     const url = `${route.baseUrl.replace(/\/$/, '')}/chat/completions`;
@@ -886,6 +887,14 @@ export class OpenAiCompatibleAdapter implements IAiProviderAdapter {
 
 const DEFAULT_UPSTREAM_STREAM_IDLE_TIMEOUT_MS = 60_000;
 
+/** The provider stopped sending on an open stream for longer than the idle budget. */
+export class UpstreamIdleTimeoutError extends Error {
+  constructor(readonly idleMs: number) {
+    super('upstream stream idle timeout');
+    this.name = 'TimeoutError';
+  }
+}
+
 /** Longest silence allowed between two chunks of a streamed upstream body: UPSTREAM_STREAM_IDLE_TIMEOUT_MS, else 60 s. */
 export function resolveUpstreamStreamIdleTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
   const value = Number(env.UPSTREAM_STREAM_IDLE_TIMEOUT_MS);
@@ -899,18 +908,24 @@ export function resolveUpstreamStreamIdleTimeoutMs(env: NodeJS.ProcessEnv = proc
 function withIdleAbort(res: Response, controller: AbortController, idleMs: number): Response {
   if (!res.body) return res;
   const reader = res.body.getReader();
+  let idleError: UpstreamIdleTimeoutError | null = null;
   const body = new ReadableStream<Uint8Array>({
     async pull(out) {
-      const timer = setTimeout(
-        () => controller.abort(new DOMException('upstream stream idle timeout', 'TimeoutError')),
-        idleMs,
-      );
+      const timer = setTimeout(() => {
+        // Fail the consumer here: aborting the fetch alone can surface as a clean end or a bare abort.
+        idleError = new UpstreamIdleTimeoutError(idleMs);
+        out.error(idleError);
+        controller.abort(idleError);
+        void reader.cancel(idleError).catch(() => {});
+      }, idleMs);
+      timer.unref?.();
       try {
         const { done, value } = await reader.read();
+        if (idleError) return;
         if (done) out.close();
         else out.enqueue(value);
       } catch (error) {
-        out.error(error);
+        out.error(idleError ?? error);
       } finally {
         clearTimeout(timer);
       }
@@ -922,22 +937,10 @@ function withIdleAbort(res: Response, controller: AbortController, idleMs: numbe
   return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers });
 }
 
-export class ProviderAdapterFactory {
-  private static defaultAdapter: IAiProviderAdapter = new OpenAiCompatibleAdapter();
-  private static adapters: Map<string, IAiProviderAdapter> = new Map();
-
-  public static registerAdapter(providerName: string, adapter: IAiProviderAdapter): void {
-    this.adapters.set(providerName.toLowerCase(), adapter);
-  }
-
-  public static getAdapter(providerName: string): IAiProviderAdapter {
-    return this.adapters.get(providerName.toLowerCase()) ?? this.defaultAdapter;
-  }
-}
+const upstreamAdapter = new OpenAiCompatibleAdapter();
 
 export async function callProvider(req: UpstreamRequest): Promise<Response> {
-  const adapter = ProviderAdapterFactory.getAdapter(req.route.providerName);
-  return adapter.dispatchRequest(req);
+  return upstreamAdapter.dispatchRequest(req);
 }
 
 /** Failure classes produced by the attempt loop (Appendix B). */
@@ -968,20 +971,41 @@ export interface NormalizedError {
 // Providers that report an empty account balance as a plain 400/422 instead of 402.
 const OUT_OF_CREDIT = /insufficient[ _-]?(balance|credit|fund|quota)|quota[ _-]?exceeded|out of credits?|balance[ _-]?(exhausted|too low|is not enough)|payment[ _-]?required|billing/i;
 
+// A provider that cannot read the request's image refuses the request, not the service. A 404 is only that when it
+// says so in routing terms, so a wrong model id still counts against the provider.
+const NO_IMAGE_ENDPOINT = /no endpoints found that support image\b/i;
+const IMAGE_REFUSED =
+  /does not support (image|vision)|image[ _-]?(input|url)s? (is|are) not supported|not a (multimodal|vision) model|image_url is only supported by certain models|at most 0 image/i;
+
+function refusesImageInput(status: number, body: string): boolean {
+  if (status === 404) return NO_IMAGE_ENDPOINT.test(body);
+  return [400, 415, 422].includes(status) && (NO_IMAGE_ENDPOINT.test(body) || IMAGE_REFUSED.test(body));
+}
+
 /**
- * `body` (the upstream error text) only matters for a non-failover 4xx: an out-of-credit
- * message there is treated as 402 so the next pool entry serves the same request.
+ * `body` (the upstream error text) is read for two cases only: a refused image input, and an out-of-credit
+ * message, which is treated as 402 so the next pool entry serves the same request.
  */
 export function normalizeUpstreamError(upstreamStatus: UpstreamErrorInput, body?: string): NormalizedError {
   if (typeof upstreamStatus === 'number' && upstreamStatus >= 400 && upstreamStatus < 500 && body && OUT_OF_CREDIT.test(body)) {
     upstreamStatus = 402;
+  }
+  if (typeof upstreamStatus === 'number' && body && refusesImageInput(upstreamStatus, body.slice(0, 1000))) {
+    return {
+      type: 'invalid_request_error',
+      code: 'unsupported_capability',
+      httpStatus: 400,
+      countAsFailure: false,
+      failover: true,
+      alert: false,
+    };
   }
   if (upstreamStatus === 'client_abort') {
     // No meaningful response: the client is gone. Never counts against the provider.
     return {
       type: 'server_error',
       code: 'provider_error',
-      httpStatus: 502,
+      httpStatus: 503,
       countAsFailure: false,
       failover: false,
       alert: false,
@@ -991,7 +1015,7 @@ export function normalizeUpstreamError(upstreamStatus: UpstreamErrorInput, body?
     return {
       type: 'server_error',
       code: 'provider_timeout',
-      httpStatus: 504,
+      httpStatus: 503,
       countAsFailure: false,
       failover: false,
       alert: false,
@@ -1001,7 +1025,7 @@ export function normalizeUpstreamError(upstreamStatus: UpstreamErrorInput, body?
     return {
       type: 'server_error',
       code: 'provider_timeout',
-      httpStatus: 504,
+      httpStatus: 503,
       countAsFailure: true,
       failover: true,
       alert: false,
@@ -1011,7 +1035,7 @@ export function normalizeUpstreamError(upstreamStatus: UpstreamErrorInput, body?
     return {
       type: 'server_error',
       code: 'provider_error',
-      httpStatus: 502,
+      httpStatus: 503,
       countAsFailure: true,
       failover: true,
       alert: false,
@@ -1033,7 +1057,7 @@ export function normalizeUpstreamError(upstreamStatus: UpstreamErrorInput, body?
     return {
       type: 'server_error',
       code: 'provider_error',
-      httpStatus: 502,
+      httpStatus: 503,
       countAsFailure: true,
       failover: true,
       alert: true,
@@ -1043,7 +1067,7 @@ export function normalizeUpstreamError(upstreamStatus: UpstreamErrorInput, body?
     return {
       type: 'server_error',
       code: 'provider_timeout',
-      httpStatus: 504,
+      httpStatus: 503,
       countAsFailure: true,
       failover: true,
       alert: false,
@@ -1063,7 +1087,7 @@ export function normalizeUpstreamError(upstreamStatus: UpstreamErrorInput, body?
     return {
       type: 'server_error',
       code: 'provider_error',
-      httpStatus: 502,
+      httpStatus: 503,
       countAsFailure: true,
       failover: true,
       alert: false,
@@ -1073,7 +1097,7 @@ export function normalizeUpstreamError(upstreamStatus: UpstreamErrorInput, body?
   return {
     type: 'server_error',
     code: 'provider_error',
-    httpStatus: 502,
+    httpStatus: 503,
     countAsFailure: false,
     failover: false,
     alert: false,

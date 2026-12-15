@@ -22,7 +22,11 @@ import {
   retryAfterSeconds,
   startCompletion,
   type CompletionFailure,
+  type CompletionRefusal,
 } from '../domain/completion';
+import { UpstreamIdleTimeoutError } from '../domain/router';
+import { idleTimeoutMessage, warnStreamBroke, type StreamBreakReason } from '../domain/stream-break';
+import { clientErrorMessage, IMAGE_UNSUPPORTED, TEMPORARILY_UNAVAILABLE } from '../domain/client-messages';
 import { translateAnthropicRequest } from '../domain/anthropic/request';
 import { translateAnthropicResponse } from '../domain/anthropic/response';
 import { createAnthropicStreamTranslator } from '../domain/anthropic/stream';
@@ -95,7 +99,8 @@ function refusalStatus(
     | 'provider_not_configured'
     | 'provider_unavailable'
     | 'unsupported_capability'
-    | 'insufficient_credits',
+    | 'insufficient_credits'
+    | 'in_flight_budget_exhausted',
 ) {
   switch (reason) {
     case 'model_not_found':
@@ -107,7 +112,10 @@ function refusalStatus(
         message: 'unsupported capability',
       };
     case 'provider_unavailable':
-      return { status: 503 as const, type: 'api_error' as const, message: 'provider unavailable' };
+      return { status: 503 as const, type: 'api_error' as const, message: TEMPORARILY_UNAVAILABLE };
+    case 'insufficient_credits':
+    case 'in_flight_budget_exhausted':
+      return { status: 402 as const, type: 'invalid_request_error' as const, message: 'insufficient credits' };
     case 'routing_unavailable':
     case 'provider_not_configured':
       return { status: 503 as const, type: 'api_error' as const, message: 'provider not configured' };
@@ -118,6 +126,9 @@ function refusalStatus(
 
 /** Upstream/provider details stay internal; only the protocol-level class is exposed. */
 function failureStatus(failure: CompletionFailure) {
+  if (failure.norm.code === 'unsupported_capability') {
+    return { status: 400 as const, type: 'invalid_request_error' as const, message: IMAGE_UNSUPPORTED };
+  }
   const upstream = failure.upstreamStatus;
   if (upstream === 400 || upstream === 422) {
     return { status: 400 as const, type: 'invalid_request_error' as const, message: 'invalid request' };
@@ -129,9 +140,9 @@ function failureStatus(failure: CompletionFailure) {
     return { status: 429 as const, type: 'rate_limit_error' as const, message: 'rate limit exceeded' };
   }
   if (upstream === 503 || upstream === 529) {
-    return { status: 529 as const, type: 'overloaded_error' as const, message: 'provider overloaded' };
+    return { status: 529 as const, type: 'overloaded_error' as const, message: TEMPORARILY_UNAVAILABLE };
   }
-  return { status: 500 as const, type: 'api_error' as const, message: 'upstream provider error' };
+  return { status: 500 as const, type: 'api_error' as const, message: clientErrorMessage(failure.norm) };
 }
 
 /** Claude aliases all land on one configured public model; unknown Claude ids included. */
@@ -239,6 +250,9 @@ anthropic.post('/messages', async (c) => {
       if (result.reason === 'provider_unavailable') {
         c.header('Retry-After', String(retryAfterSeconds(result.retryAfterMs)));
       }
+      if (result.reason === 'in_flight_budget_exhausted') {
+        c.header('Retry-After', String(result.retryAfterSeconds ?? 5));
+      }
       // The capability message is safe (it names only what the request asked
       // for, never a provider), and is more useful than the generic mapping.
       const mapped = refusalStatus(result.reason);
@@ -246,7 +260,11 @@ anthropic.post('/messages', async (c) => {
         c,
         mapped.status as ContentfulStatusCode,
         mapped.type,
-        result.reason === 'unsupported_capability' ? result.message : mapped.message,
+        result.reason === 'unsupported_capability' ||
+          result.reason === 'insufficient_credits' ||
+          result.reason === 'in_flight_budget_exhausted'
+          ? result.message
+          : mapped.message,
       );
     }
     if (result.kind === 'failure') {
@@ -272,6 +290,7 @@ anthropic.post('/messages', async (c) => {
         let clientGone = false;
         let upstreamBroke = false;
         let upstreamErrorPayload = false;
+        let reserveRefusal: CompletionRefusal | null = null;
         if (c.req.raw.signal.aborted || stream.aborted) clientGone = true;
         stream.onAbort(() => {
           clientGone = true;
@@ -294,6 +313,14 @@ anthropic.post('/messages', async (c) => {
           if (stream.aborted) clientGone = true;
           heartbeat.touch();
         };
+        let readError: unknown = null;
+        const writeStreamFailure = (refusal: CompletionRefusal | null) => {
+          if (refusal) return write(translator.fail('invalid_request_error', refusal.message));
+          if (readError instanceof UpstreamIdleTimeoutError) {
+            return write(translator.fail('api_error', idleTimeoutMessage(readError.idleMs)));
+          }
+          return write(translator.fail());
+        };
 
         try {
           await write(translator.start());
@@ -306,11 +333,14 @@ anthropic.post('/messages', async (c) => {
             let read: ReadableStreamReadResult<Uint8Array>;
             try {
               read = await reader.read();
-            } catch {
+            } catch (error) {
               // An aborted upstream fetch is usually the client's abort racing through
               // AbortSignal.any; distinguish it from an upstream that actually broke.
               if (c.req.raw.signal.aborted || stream.aborted) clientGone = true;
-              else upstreamBroke = true;
+              else {
+                upstreamBroke = true;
+                readError = error;
+              }
               break;
             }
             if (read.done) break;
@@ -327,7 +357,8 @@ anthropic.post('/messages', async (c) => {
             await reader.cancel().catch(() => {});
           } else if (upstreamBroke) {
             // A socket that died mid-stream never reaches a valid message_stop.
-            await write(translator.fail());
+            reserveRefusal = await result.reserveRefusal();
+            await writeStreamFailure(reserveRefusal);
           } else if (upstreamErrorPayload) {
             // Sanitized Anthropic error event; never forward upstream text or [DONE].
             await write(translator.fail());
@@ -351,7 +382,8 @@ anthropic.post('/messages', async (c) => {
           if (!clientGone && !translator.done) {
             upstreamBroke = true;
             // Sanitized error event; never forward upstream text or [DONE].
-            await write(translator.fail());
+            reserveRefusal = await result.reserveRefusal();
+            await writeStreamFailure(reserveRefusal);
           }
         } finally {
           heartbeat.stop();
@@ -375,6 +407,9 @@ anthropic.post('/messages', async (c) => {
         if (clientGone) {
           status = 'partial';
           streamErrorType = 'client_disconnected';
+        } else if (reserveRefusal) {
+          status = 'error';
+          streamErrorType = reserveRefusal.reason;
         } else if (upstreamErrorPayload) {
           status = 'error';
           streamErrorType = 'invalid_upstream_response';
@@ -382,9 +417,25 @@ anthropic.post('/messages', async (c) => {
           const chargePartial =
             completionTokens > 0 && process.env.PARTIAL_BILLING_UPSTREAM_BREAK !== 'refund';
           status = chargePartial ? 'partial' : 'error';
-          streamErrorType = 'stream_disconnected';
+          streamErrorType = readError instanceof UpstreamIdleTimeoutError ? 'stream_idle_timeout' : 'stream_disconnected';
         } else {
           status = 'success';
+        }
+
+        const idleMs = readError instanceof UpstreamIdleTimeoutError ? readError.idleMs : undefined;
+        let breakReason: StreamBreakReason | null = null;
+        if (clientGone || reserveRefusal) breakReason = null;
+        else if (upstreamErrorPayload) breakReason = 'error_payload';
+        else if (upstreamBroke) breakReason = idleMs === undefined ? 'disconnected' : 'idle_timeout';
+        if (breakReason) {
+          warnStreamBroke({
+            requestId,
+            model: resolved.model,
+            provider: result.route.providerName,
+            reason: breakReason,
+            idleMs,
+            outputTokens: completionTokens,
+          });
         }
 
         finalizeLater(result.finalize({

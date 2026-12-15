@@ -115,6 +115,31 @@ test('D. fail("boom") -> response.created, response.in_progress, response.failed
   assert.equal(resp.error?.message, 'boom');
 });
 
+test('F. chat error chunks become response.failed with their original code and message', () => {
+  const converter = new StreamConverter(mockReq);
+  const events = [
+    ...converter.push({
+      error: {
+        type: 'insufficient_credits',
+        code: 'in_flight_budget_exhausted',
+        message: 'Your other requests are holding credits.',
+      },
+    }),
+    ...converter.finish(),
+  ];
+
+  assert.deepEqual(events.map((event) => event.event), [
+    'response.created',
+    'response.in_progress',
+    'response.failed',
+  ]);
+  const response = events[events.length - 1]!.data.response as ResponsesObject;
+  assert.deepEqual(response.error, {
+    code: 'in_flight_budget_exhausted',
+    message: 'Your other requests are holding credits.',
+  });
+});
+
 test('E. parseSseStream yields parsed chat chunks across chunk boundaries and stops at [DONE]', async () => {
   const encoder = new TextEncoder();
   const chunks = [

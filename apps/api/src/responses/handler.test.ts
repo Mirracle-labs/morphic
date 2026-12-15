@@ -187,6 +187,36 @@ test('7. Streaming error: fake stream throws mid-stream -> output ends with resp
   assert.ok(text.includes('upstream connection lost'));
 });
 
+test('7b. Streaming chat error payload preserves its code and message without response.completed', async () => {
+  const req = new Request('http://localhost/v1/responses', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'test-model', input: 'Hello', stream: true }),
+  });
+  const encoder = new TextEncoder();
+  const payload =
+    'data: {"error":{"type":"insufficient_credits","code":"in_flight_budget_exhausted","message":"Your other requests are holding credits."}}\n\n' +
+    'data: [DONE]\n\n';
+  const fakeStream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(encoder.encode(payload));
+      controller.close();
+    },
+  });
+  const fakeForward = async () =>
+    new Response(fakeStream, {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' },
+    });
+
+  const res = await handleResponses(req, fakeForward);
+  const text = await res.text();
+  assert.ok(text.includes('event: response.failed'));
+  assert.ok(text.includes('"code":"in_flight_budget_exhausted"'));
+  assert.ok(text.includes('"message":"Your other requests are holding credits."'));
+  assert.equal(text.includes('event: response.completed'), false);
+});
+
 test('8. body.stream === true -> forwardChat receives stream:true and stream_options.include_usage:true', async () => {
   let capturedBody: ChatRequest | undefined;
   const req = new Request('http://localhost/v1/responses', {

@@ -19,8 +19,8 @@ const entryFiles = [
   'src/middleware/body-limit.ts',
   'src/middleware/session-ratelimit.ts',
   'src/handlers/payments.ts',
-  'src/lib/duitku.ts',
-  'src/lib/paypal-reconcile.ts',
+  'src/lib/payments/duitku.ts',
+  'src/lib/payments/paypal-reconcile.ts',
   'src/routes/payments.ts',
   'src/routes/webhooks.ts',
   'src/openapi/routes/payments.ts',
@@ -30,7 +30,7 @@ const entryFiles = [
   'src/routes/payments.test.ts',
   'src/openapi/phase5-payments.test.ts',
   'src/openapi/phase7-quickstart-webhooks.test.ts',
-  'src/routes/bugfixes-audit.test.ts',
+  'src/routes/body-limit-and-failover.test.ts',
   'src/routes/gateway.test.ts',
 ];
 

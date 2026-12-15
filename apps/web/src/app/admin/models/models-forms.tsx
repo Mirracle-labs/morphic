@@ -238,7 +238,7 @@ export function AddModelForm({ providers }: { providers: ProviderOption[] }) {
 
         <Field
           label="Capabilities"
-          tip="Comma-separated: coding, reasoning, chat, multimodal, vision."
+          tip="Comma-separated: coding, reasoning, chat, multimodal, vision. Images are sent only to models marked vision or multimodal."
           span="col-span-2"
         >
           <input

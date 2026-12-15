@@ -139,7 +139,7 @@ function EditRow({ model, providers, onSaved, onCancel }: {
             />
           </Field>
 
-          <Field label="Capabilities" tip="Comma-separated: coding, reasoning, chat, multimodal, vision." span="col-span-2">
+          <Field label="Capabilities" tip="Comma-separated: coding, reasoning, chat, multimodal, vision. Images are sent only to models marked vision or multimodal." span="col-span-2">
             <input
               name="capabilities"
               aria-label="Capabilities"

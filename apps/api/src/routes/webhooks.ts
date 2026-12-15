@@ -5,24 +5,24 @@ import { and, eq } from 'drizzle-orm';
 import { db, schema as s } from '@morphic/db';
 import { markPaymentIfOpen, processPaymentSuccess } from '@morphic/db/billing';
 import { notifyPaymentPaid } from '../lib/notify';
-import { scheduleTargetedSync } from '../lib/db-sync-queue';
-import { verifyCallbackSignature, checkTransactionStatus } from '../lib/duitku';
+import { scheduleTargetedSync } from '../lib/db-sync/db-sync-queue';
+import { verifyCallbackSignature, checkTransactionStatus } from '../lib/payments/duitku';
 import {
   verifyWebhookSignature as verifyPayPalWebhookSignature,
   hasPayPalTransmissionHeaders,
   PAYPAL_TRANSMISSION_HEADERS,
   getOrder,
   capturedOrderMatches,
-} from '../lib/paypal';
-import { handlePostPaymentEvent, isPostPaymentEvent, redactPaypalPayload } from '../lib/paypal-post-payment';
+} from '../lib/payments/paypal';
+import { handlePostPaymentEvent, isPostPaymentEvent, redactPaypalPayload } from '../lib/payments/paypal-post-payment';
 import {
   recordPaymentEvent,
   recordUnmatchedEvent,
   flagPaymentNeedsReview,
   saveCaptureId,
-} from '../lib/payment-state';
+} from '../lib/payments/payment-state';
 import { jsonBodyLimit, WEBHOOK_MAX_BODY_BYTES } from '../middleware/body-limit';
-import { isDevOrTestEnv } from '../lib/runtime-env';
+import { isDevOrTestEnv } from '../lib/infra/runtime-env';
 
 const webhooks = new Hono();
 

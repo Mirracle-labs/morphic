@@ -4,7 +4,7 @@ import { db, withTransaction, schema as s } from '@morphic/db';
 import { markPaymentIfOpen } from '@morphic/db/billing';
 import { fulfilPayment } from '../lib/notify';
 import { rateLimitStore } from '../ratelimit';
-import { buildReceiptPdf } from '../lib/receipt-pdf';
+import { buildReceiptPdf } from '../lib/payments/receipt-pdf';
 import { packagePriceIdr, packagePriceUsdCents } from '@morphic/shared/credits';
 import { giftCardInputSchema } from '@morphic/shared/types';
 import { eq, and, inArray, sql, gt } from 'drizzle-orm';
@@ -13,15 +13,15 @@ import {
   DUITKU_BACKUP_PAYMENT_METHOD,
   DUITKU_PRIMARY_PAYMENT_METHOD,
   isDuitkuConfigured,
-} from '../lib/duitku';
-import * as paypal from '../lib/paypal';
+} from '../lib/payments/duitku';
+import * as paypal from '../lib/payments/paypal';
 import {
   DUITKU_PAYMENT_TTL_MINUTES,
   DUITKU_EXPIRE_AFTER_MS,
   settleDuitkuPayment,
   settlePaypalPayment,
-} from '../lib/paypal-reconcile';
-import { transitionPayment, saveCaptureId, flagPaymentNeedsReview } from '../lib/payment-state';
+} from '../lib/payments/paypal-reconcile';
+import { transitionPayment, saveCaptureId, flagPaymentNeedsReview } from '../lib/payments/payment-state';
 
 // Duitku QRIS channels are merchant-configurable; primary is used by default.
 export const ALLOWED_DUITKU_PAYMENT_METHODS = new Set([

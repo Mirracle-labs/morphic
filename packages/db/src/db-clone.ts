@@ -1,4 +1,5 @@
 import { pipeline } from 'node:stream/promises';
+import type { Sql } from 'postgres';
 import {
   ALL_TABLE_NAMES,
   MIRROR_TABLES,
@@ -13,6 +14,15 @@ import {
   q,
   setStableOutput,
 } from './mirror-shared.ts';
+
+export async function copyTable(src: Sql, dst: Sql, t: (typeof MIRROR_TABLES)[number]): Promise<void> {
+  const cols = t.columns.map(q).join(', ');
+  const reader = await src.unsafe(`COPY public.${q(t.name)} (${cols}) TO STDOUT`).readable();
+  const writer = await dst.unsafe(`COPY public.${q(t.name)} (${cols}) FROM STDIN`).writable();
+  await pipeline(reader, writer);
+  // CopyDone can end a backpressured stream without another read to resume the source socket.
+  (reader as typeof reader & { _read(size: number): void })._read(0);
+}
 
 export interface TableCompare {
   tableName: string;
@@ -63,10 +73,7 @@ export async function cloneDatabase(o: CloneOptions): Promise<CloneReport> {
     await dst.unsafe(`TRUNCATE ${ALL_TABLE_NAMES.map((n) => `public.${q(n)}`).join(', ')}`);
 
     for (const t of MIRROR_TABLES) {
-      const cols = t.columns.map(q).join(', ');
-      const reader = await src.unsafe(`COPY public.${q(t.name)} (${cols}) TO STDOUT`).readable();
-      const writer = await dst.unsafe(`COPY public.${q(t.name)} (${cols}) FROM STDIN`).writable();
-      await pipeline(reader, writer);
+      await copyTable(src, dst, t);
       log(`[db-clone] copied ${t.name}`);
     }
 

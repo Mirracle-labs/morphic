@@ -6,14 +6,14 @@ import { lt } from 'drizzle-orm';
 
 import { checkProviderHealth } from './lib/alert';
 import { reconcileProviderCircuitStates } from './domain/circuit-breaker';
-import { dbSyncIntervalMs, intervalFromEnv } from './lib/interval-env';
-import { setStaggeredInterval } from './lib/staggered-interval';
-import { reconcilePaypalPayments, sweepStaleDuitkuPayments } from './lib/paypal-reconcile';
-import { assertDuitkuConfig } from './lib/duitku';
-import { assertPaypalConfig } from './lib/paypal';
+import { dbSyncIntervalMs, intervalFromEnv } from './lib/infra/interval-env';
+import { setStaggeredInterval } from './lib/infra/staggered-interval';
+import { reconcileOpenPayments, sweepStaleDuitkuPayments } from './lib/payments/paypal-reconcile';
+import { assertDuitkuConfig } from './lib/payments/duitku';
+import { assertPaypalConfig } from './lib/payments/paypal';
 import { warnIfProxyTrustUnset } from './lib/ip';
-import { runLeased } from './lib/job-lease';
-import { initDbFailoverMonitor, runFallbackSyncJob, scheduleStartupSelfCheck } from './lib/db-failover-monitor';
+import { runLeased } from './lib/infra/job-lease';
+import { initDbFailoverMonitor, runFallbackSyncJob, scheduleStartupSelfCheck } from './lib/db-sync/db-failover-monitor';
 import { drainSettlements } from './domain/completion';
 
 // Validate Duitku environment config at startup. Production-mode runs must hard-exit
@@ -49,7 +49,7 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
 }
 
 // Every job runs through runLeased: one node wins each interval (see
-// lib/job-lease.ts). Same intervals, same job bodies, same per-job logging.
+// lib/infra/job-lease.ts). Same intervals, same job bodies, same per-job logging.
 // `JOB_LEASE_ENABLED=false` restores single-node behavior (still no local overlap).
 
 // Offsets within the minute. They keep the jobs apart as long as intervals are whole minutes, as the defaults
@@ -110,7 +110,7 @@ setStaggeredInterval(() => {
   );
 }, DUITKU_SWEEP_INTERVAL_MS, JOB_OFFSET_MS.duitku);
 
-// PayPal reconciliation: scan pending payments >30min, poll getOrder(), grant if COMPLETED
+// Payment reconciliation: ask the gateway about open PayPal and Duitku payments older than 15 minutes
 const PAYPAL_RECONCILE_MS = intervalFromEnv('PAYPAL_RECONCILE_INTERVAL_MS', 15 * 60_000);
 // Pre-existing per-process guard kept on top of the lease's own in-flight Set.
 let reconcileRunning = false;
@@ -118,7 +118,7 @@ setStaggeredInterval(() => {
   if (reconcileRunning) return;
   reconcileRunning = true;
   void runLeased('paypal-reconcile', PAYPAL_RECONCILE_MS, () =>
-    reconcilePaypalPayments()
+    reconcileOpenPayments()
       .then((n: number) => {
         if (n > 0) console.log(`[paypal] reconciled ${n} payments`);
       })
@@ -130,7 +130,7 @@ setStaggeredInterval(() => {
 
 // Periodic fallback DB sync: keeps local Termux PostgreSQL synced with Neon while primary is active.
 // Every run logs one `[db-sync] ok kind=full trigger=periodic ...` line, or `[db-sync] FAIL ...`
-// (Telegram alert after 3 consecutive failures). See lib/db-failover-monitor.ts.
+// (Telegram alert after 3 consecutive failures). See lib/db-sync/db-failover-monitor.ts.
 const DB_SYNC_INTERVAL_MS = dbSyncIntervalMs();
 if (process.env.DATABASE_URL_FALLBACK && DB_SYNC_INTERVAL_MS > 0) {
   setStaggeredInterval(() => {

@@ -11,7 +11,7 @@
  * Scope and limitations (accepted for Phase 4):
  * - In-memory, per process. A multi-node deployment (Pooling Phase 2) or a
  *   process restart loses the cache; the next tool turn then fails upstream as
- *   it does today. Documented in docs/COMPAT_NOTES.md.
+ *   it does today. Documented in docs/api/COMPAT_NOTES.md.
  * - Keyed by the sanitized tool-call id only. Provider tool-call ids are random
  *   and unique in practice; the Anthropic edge round-trips them unchanged apart
  *   from sanitization. Empty/synthetic ids are not cached.

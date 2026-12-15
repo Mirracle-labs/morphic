@@ -29,11 +29,11 @@ export const invalidRequest = (message: string, param?: string): GatewayError =>
   new GatewayError(message, 400, 'invalid_request', param);
 
 /**
- * 502 for invalid upstream replies.
+ * 503 for invalid upstream replies (a proxy in front replaces a 502 with its own page).
  * @param message Description of upstream error
  */
 export const upstreamError = (message: string): GatewayError =>
-  new GatewayError(message, 502, 'upstream_error');
+  new GatewayError(message, 503, 'upstream_error');
 
 /**
  * Converts any thrown value into the gateway's standard ErrorResponse.

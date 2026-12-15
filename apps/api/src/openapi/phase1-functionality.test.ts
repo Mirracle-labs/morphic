@@ -118,7 +118,7 @@ test('6. OpenAPI Spec Document: POST /v1/chat/completions route metadata, header
   assert.ok(res200.headers?.['X-Morphic-Warning'], 'Header X-Morphic-Warning must be documented');
 
   // Verify all verified status codes
-  const expectedCodes = ['200', '400', '401', '402', '403', '404', '413', '429', '502', '503'];
+  const expectedCodes = ['200', '400', '401', '402', '403', '404', '413', '429', '503'];
   for (const code of expectedCodes) {
     assert.ok(route.responses[code], `Status code ${code} must be defined in chat completion responses`);
   }

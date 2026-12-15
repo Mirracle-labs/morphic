@@ -76,7 +76,7 @@ test('test-guard: rejects non-allowlisted production-like host even with flag se
       assertTestDatabaseAllowed({
         NODE_ENV: 'test',
         ALLOW_TEST_DB_WRITE: '1',
-        DATABASE_URL: 'postgresql://user:pass@ep-jolly-paper-aekoqy1c-pooler.c-2.us-east-2.aws.neon.tech/neondb',
+        DATABASE_URL: 'postgresql://user:pass@ep-example-prod-00000000-pooler.c-2.us-east-2.aws.neon.tech/neondb',
       });
     },
     { message: /DATABASE_URL host \(.*\) is not in allowlist/ },

@@ -21,9 +21,29 @@ function randomCodeSuffix(len: number): string {
 }
 
 export class InsufficientCreditsError extends Error {
-  constructor(message: string) {
+  readonly reason: 'insufficient' | 'held';
+  readonly required: number;
+  readonly available: number;
+  readonly canLowerOutputLimit: boolean;
+  readonly onlyUnlimitedPassHeld: boolean;
+
+  constructor(
+    message: string,
+    details: {
+      reason?: 'insufficient' | 'held';
+      required?: number;
+      available?: number;
+      canLowerOutputLimit?: boolean;
+      onlyUnlimitedPassHeld?: boolean;
+    } = {},
+  ) {
     super(message);
     this.name = 'InsufficientCreditsError';
+    this.reason = details.reason ?? 'insufficient';
+    this.required = details.required ?? 0;
+    this.available = details.available ?? 0;
+    this.canLowerOutputLimit = details.canLowerOutputLimit ?? false;
+    this.onlyUnlimitedPassHeld = details.onlyUnlimitedPassHeld ?? false;
   }
 }
 
@@ -88,6 +108,35 @@ interface Source {
   sourceId: string | null;
   /** Reserve amount in this source's unit: raw tokens for an unlimited pass, credits otherwise. */
   estimate: number;
+}
+
+export function hasSufficientFundingSource(input: {
+  walletCredits: number;
+  packCredits: readonly number[];
+  passRemainingRaw: number | null;
+  requiredCredits: number;
+  requiredRaw: number;
+}): boolean {
+  return (
+    input.walletCredits >= input.requiredCredits ||
+    input.packCredits.some((credits) => credits >= input.requiredCredits) ||
+    (input.passRemainingRaw ?? 0) >= input.requiredRaw
+  );
+}
+
+export function isHeldReserveFailure(input: {
+  walletHeldEnough: boolean;
+  packHeld: boolean;
+  passHeld: boolean;
+  retryFailed: boolean;
+  fundingSourceSufficient: boolean;
+}): boolean {
+  return (
+    input.walletHeldEnough ||
+    input.packHeld ||
+    input.passHeld ||
+    (input.retryFailed && input.fundingSourceSufficient)
+  );
 }
 
 /**
@@ -157,6 +206,135 @@ async function pickSource(tx: Tx, userId: string, modelId: string, est: { credit
   return null;
 }
 
+function insufficientCreditsError(
+  tx: Tx,
+  input: {
+    userId: string;
+    model: ModelRow;
+    promptTokens: number;
+    estimatedCredits: number;
+    estimatedRaw: number;
+  },
+  retryFailed: true,
+): Promise<InsufficientCreditsError>;
+function insufficientCreditsError(
+  tx: Tx,
+  input: {
+    userId: string;
+    model: ModelRow;
+    promptTokens: number;
+    estimatedCredits: number;
+    estimatedRaw: number;
+  },
+  retryFailed?: false,
+): Promise<InsufficientCreditsError | null>;
+async function insufficientCreditsError(
+  tx: Tx,
+  input: {
+    userId: string;
+    model: ModelRow;
+    promptTokens: number;
+    estimatedCredits: number;
+    estimatedRaw: number;
+  },
+  retryFailed = false,
+): Promise<InsufficientCreditsError | null> {
+  const now = new Date();
+  const [balance] = await tx
+    .select({ credits: s.balances.credits })
+    .from(s.balances)
+    .where(eq(s.balances.userId, input.userId));
+  const packs = await tx
+    .select({ id: s.entitlements.id, remaining: s.entitlements.remaining })
+    .from(s.entitlements)
+    .where(
+      and(
+        eq(s.entitlements.userId, input.userId),
+        eq(s.entitlements.status, 'active'),
+        eq(s.entitlements.unlimited, false),
+        or(eq(s.entitlements.modelId, input.model.id), isNull(s.entitlements.modelId)),
+        gt(s.entitlements.expiresAt, now),
+      ),
+    );
+  const [pass] = await tx
+    .select({
+      id: s.entitlements.id,
+      remaining: s.entitlements.remaining,
+      allowance: s.entitlements.allowance,
+      resetsAt: s.entitlements.resetsAt,
+    })
+    .from(s.entitlements)
+    .where(
+      and(
+        eq(s.entitlements.userId, input.userId),
+        eq(s.entitlements.status, 'active'),
+        eq(s.entitlements.unlimited, true),
+        eq(s.entitlements.modelId, input.model.id),
+        gt(s.entitlements.expiresAt, now),
+      ),
+    )
+    .orderBy(s.entitlements.expiresAt)
+    .limit(1);
+  const heldRows = await tx
+    .select({
+      sourceType: s.reservations.sourceType,
+      sourceId: s.reservations.sourceId,
+      amount: sql<string | null>`coalesce(sum(${s.reservations.estimatedCredits}), 0)`,
+    })
+    .from(s.reservations)
+    .where(and(eq(s.reservations.userId, input.userId), eq(s.reservations.status, 'reserved')))
+    .groupBy(s.reservations.sourceType, s.reservations.sourceId);
+  const heldBySource = new Map(
+    heldRows.map((row) => [`${row.sourceType}:${row.sourceId ?? ''}`, Number(row.amount ?? 0)]),
+  );
+  const wallet = balance?.credits ?? 0;
+  const packCredits = packs.map((pack) => pack.remaining);
+  const passRemaining =
+    pass?.resetsAt && pass.resetsAt <= now ? pass.allowance : (pass?.remaining ?? 0);
+  const fundingSourceSufficient = hasSufficientFundingSource({
+    walletCredits: wallet,
+    packCredits,
+    passRemainingRaw: pass ? passRemaining : null,
+    requiredCredits: input.estimatedCredits,
+    requiredRaw: input.estimatedRaw,
+  });
+  if (!retryFailed && fundingSourceSufficient) {
+    return null;
+  }
+
+  const walletHeld = heldBySource.get('balance:') ?? 0;
+  const packHeld = packs.some(
+    (pack) => pack.remaining < input.estimatedCredits &&
+      pack.remaining + (heldBySource.get(`entitlement:${pack.id}`) ?? 0) >= input.estimatedCredits,
+  );
+  const passHeld = Boolean(
+    pass &&
+    passRemaining < input.estimatedRaw &&
+    passRemaining + (heldBySource.get(`entitlement:${pass.id}`) ?? 0) >= input.estimatedRaw,
+  );
+  const walletHeldEnough =
+    wallet < input.estimatedCredits && wallet + walletHeld >= input.estimatedCredits;
+  const creditPackAvailable = Math.max(0, ...packs.map((pack) => pack.remaining));
+  const available = Math.max(0, wallet, creditPackAvailable);
+  const held = isHeldReserveFailure({
+    walletHeldEnough,
+    packHeld,
+    passHeld,
+    retryFailed,
+    fundingSourceSufficient,
+  });
+  const promptCredits = tokensToCredits(input.promptTokens, input.model.pricing.inputCreditsPer1m);
+  const oneOutputTokenCredits = tokensToCredits(1, input.model.pricing.outputCreditsPer1m);
+
+  return new InsufficientCreditsError('credit reservation refused', {
+    reason: held ? 'held' : 'insufficient',
+    required: input.estimatedCredits,
+    available,
+    canLowerOutputLimit: promptCredits + oneOutputTokenCredits <= available,
+    onlyUnlimitedPassHeld: passHeld && !walletHeldEnough && !packHeld,
+  });
+}
+
 export async function reserve(input: {
   userId: string;
   apiKeyId: string;
@@ -177,11 +355,31 @@ export async function reserve(input: {
   };
 
   return withTransaction(async (tx) => {
-    const source = await pickSource(tx, input.userId, input.model.id, est);
+    let source = await pickSource(tx, input.userId, input.model.id, est);
     if (!source) {
-      throw new InsufficientCreditsError(
-        `insufficient credits: need >= ${est.credits} reserved`,
-      );
+      const refusal = await insufficientCreditsError(tx, {
+        userId: input.userId,
+        model: input.model,
+        promptTokens: input.promptTokens,
+        estimatedCredits: est.credits,
+        estimatedRaw: est.raw,
+      });
+      if (refusal) throw refusal;
+
+      source = await pickSource(tx, input.userId, input.model.id, est);
+      if (!source) {
+        throw await insufficientCreditsError(
+          tx,
+          {
+            userId: input.userId,
+            model: input.model,
+            promptTokens: input.promptTokens,
+            estimatedCredits: est.credits,
+            estimatedRaw: est.raw,
+          },
+          true,
+        );
+      }
     }
     const estimatedCredits = source.estimate;
 

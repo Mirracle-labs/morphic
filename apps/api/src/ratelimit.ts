@@ -1,5 +1,5 @@
-import { RedisRateLimitStore, concurrencySlotTtlSeconds } from './lib/redis-store';
-import { redis } from './lib/redis';
+import { RedisRateLimitStore, concurrencySlotTtlSeconds } from './lib/infra/redis-store';
+import { redis } from './lib/infra/redis';
 
 export interface IRateLimitStore {
   /** Increments counter for a key, setting TTL if new. Returns updated count. */
@@ -124,7 +124,7 @@ export async function trackConcurrency(
   // InMemoryRateLimitStore: the JS event loop is single-threaded so the two-step
   // is effectively atomic in-process; no change needed there.
   if ('acquireConcurrency' in rateLimitStore) {
-    const { RedisRateLimitStore } = await import('./lib/redis-store');
+    const { RedisRateLimitStore } = await import('./lib/infra/redis-store');
     if (rateLimitStore instanceof RedisRateLimitStore) {
       const acquired = await rateLimitStore.acquireConcurrency(
         setKey, token, now, max, ttlSeconds,
@@ -150,40 +150,22 @@ export async function releaseConcurrency(keyId: string, token: string): Promise<
 
 /**
  * Fixed-window limiter for session-authenticated management routes.
- * Keyed on userId AND client IP so neither multi-account nor single-account abuse slips through.
+ * Keyed on userId only: dashboard calls reach the API from the web server's address, so a per-IP
+ * count would make unrelated customers share one allowance.
  */
 export async function checkSessionRateLimitDetailed(
   scope: string,
   userId: string,
-  ip: string,
   limit: number,
   windowSeconds = 60,
 ): Promise<{ ok: boolean; remaining: number; retryAfter: number }> {
   const now = Date.now();
   const windowMs = windowSeconds * 1000;
   const bucket = Math.floor(now / windowMs);
-  const userKey = `srl:${scope}:u:${userId}:${bucket}`;
-  const ipKey = `srl:${scope}:ip:${ip}:${bucket}`;
-  // No resolvable IP would put every such caller in one shared bucket; count the user only.
-  const [u, i] = await Promise.all([
-    rateLimitStore.increment(userKey, windowSeconds * 2),
-    ip === 'unknown' ? 0 : rateLimitStore.increment(ipKey, windowSeconds * 2),
-  ]);
-  const used = Math.max(u, i);
+  const used = await rateLimitStore.increment(`srl:${scope}:u:${userId}:${bucket}`, windowSeconds * 2);
   return {
-    ok: u <= limit && i <= limit,
+    ok: used <= limit,
     remaining: Math.max(0, limit - used),
     retryAfter: Math.max(1, Math.ceil(((bucket + 1) * windowMs - now) / 1000)),
   };
-}
-
-export async function checkSessionRateLimit(
-  scope: string,
-  userId: string,
-  ip: string,
-  limit: number,
-  windowSeconds = 60,
-): Promise<boolean> {
-  const res = await checkSessionRateLimitDetailed(scope, userId, ip, limit, windowSeconds);
-  return res.ok;
 }

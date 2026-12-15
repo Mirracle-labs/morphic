@@ -193,12 +193,17 @@ export const chatCompletionsRoute = createRoute({
       description: 'Missing or invalid API key',
     },
     402: {
+      headers: z.object({
+        'Retry-After': z.string().optional().openapi({
+          description: 'Seconds to wait before retrying when credits are held by in-flight requests',
+        }),
+      }),
       content: {
         'application/json': {
           schema: ErrorResponseSchema,
         },
       },
-      description: 'Insufficient credit balance to fulfill request',
+      description: 'Insufficient credits or credits held by in-flight requests',
     },
     403: {
       content: {
@@ -232,21 +237,13 @@ export const chatCompletionsRoute = createRoute({
       },
       description: 'Rate limit or concurrency limit exceeded',
     },
-    502: {
-      content: {
-        'application/json': {
-          schema: ErrorResponseSchema,
-        },
-      },
-      description: 'Upstream provider error or invalid upstream response',
-    },
     503: {
       content: {
         'application/json': {
           schema: ErrorResponseSchema,
         },
       },
-      description: 'Provider unavailable, routing unavailable, or provider not configured',
+      description: 'Provider failed or slow, provider unavailable, routing unavailable, or provider not configured',
     },
   },
 });
@@ -454,12 +451,17 @@ export const responsesRoute = createRoute({
       description: 'Missing or invalid API key',
     },
     402: {
+      headers: z.object({
+        'Retry-After': z.string().optional().openapi({
+          description: 'Seconds to wait before retrying when credits are held by in-flight requests',
+        }),
+      }),
       content: {
         'application/json': {
           schema: ErrorResponseSchema,
         },
       },
-      description: 'Insufficient credit balance to fulfill request',
+      description: 'Insufficient credits or credits held by in-flight requests',
     },
     403: {
       content: {
@@ -493,21 +495,13 @@ export const responsesRoute = createRoute({
       },
       description: 'Rate limit or concurrency limit exceeded',
     },
-    502: {
-      content: {
-        'application/json': {
-          schema: ErrorResponseSchema,
-        },
-      },
-      description: 'Upstream provider error or invalid upstream response',
-    },
     503: {
       content: {
         'application/json': {
           schema: ErrorResponseSchema,
         },
       },
-      description: 'Provider unavailable, routing unavailable, or provider not configured',
+      description: 'Provider failed or slow, provider unavailable, routing unavailable, or provider not configured',
     },
   },
 });

@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+        with:
+          run_install: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - run: pnpm check:docs
+      - run: node --test "scripts/*.test.mjs"
+      - run: pnpm test:web
+      - run: pnpm --filter @morphic/shared test
+
+  api-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      DB_URL_BASE: postgresql://postgres:postgres@127.0.0.1:5432
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+        with:
+          run_install: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - run: pnpm install --frozen-lockfile
+
+      # A service container cannot pass server flags, and the mirror tests need wal_level=logical.
+      # Keep port 5432 on both sides: the database subscribes to itself using this address.
+      - name: Start a throwaway Postgres
+        run: |
+          docker run -d --name pg -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD=postgres postgres:16 -c wal_level=logical
+          timeout 60 sh -c 'until docker exec pg pg_isready -h 127.0.0.1 -U postgres; do sleep 1; done'
+
+      # The integration tests use these fixed database names on the same server.
+      - name: Create and migrate the test databases
+        run: |
+          for db in morphic_test morphic_a_test morphic_local_test morphic_b_test \
+                    morphic_mirror_a_test morphic_mirror_local_test morphic_mirror_b_test; do
+            docker exec pg createdb -U postgres "$db"
+            DATABASE_URL="$DB_URL_BASE/$db" pnpm db:migrate
+          done
+
+      # Gateway values are dummies: no test reaches Duitku or PayPal for real, but the handlers
+      # refuse to run without a configuration. The test script requires .env.test to exist.
+      # Integration tests skip themselves when a database is missing, so any skip fails the job.
+      - name: API tests
+        shell: bash
+        env:
+          NODE_ENV: test
+          ALLOW_TEST_DB_WRITE: '1'
+          DUITKU_MERCHANT_CODE: DUMMY
+          DUITKU_API_KEY: dummy
+          DUITKU_PRIMARY_PAYMENT_METHOD: SP
+          DUITKU_BACKUP_PAYMENT_METHOD: NQ
+          PAYPAL_CLIENT_ID: dummy
+          PAYPAL_CLIENT_SECRET: dummy
+        run: |
+          touch .env.test
+          DATABASE_URL="$DB_URL_BASE/morphic_test" pnpm --filter @morphic/api test | tee api-test.log
+          grep -qE '^(# |ℹ )skipped 0$' api-test.log || { echo 'some API tests were skipped'; exit 1; }
+
+      - name: DB tokenomics tests
+        env:
+          NODE_ENV: test
+          ALLOW_TEST_DB_WRITE: '1'
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/morphic_test
+        run: pnpm --filter @morphic/db exec tsx --test src/billing.tokenomics.test.ts

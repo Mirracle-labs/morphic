@@ -1,5 +1,5 @@
 /**
- * Phase 3 acceptance tests (AUDIT_BACKEND §11 — T4 + T5).
+ * Phase 3 acceptance tests.
  *
  * T4 drives `reconcileOpenPayments()` straight against the real DB; T5 drives the real
  * /webhooks/paypal route through the real Hono app. Only PayPal's and Duitku's HTTP
@@ -17,7 +17,7 @@ import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { db, schema as s } from '@morphic/db';
 import { eq } from 'drizzle-orm';
-import { reconcileOpenPayments } from '../lib/paypal-reconcile';
+import { reconcileOpenPayments } from '../lib/payments/paypal-reconcile';
 
 process.env.WEBHOOK_IP_RPM = '5';
 
