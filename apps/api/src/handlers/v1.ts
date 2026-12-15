@@ -6,6 +6,7 @@ import { estimatePromptTokens } from '@morphic/shared/credits';
 import { finalizeLater, startCompletion, retryAfterSeconds, type CompletionRefusal } from '../domain/completion';
 import { routableModelIds, UpstreamIdleTimeoutError } from '../domain/router';
 import { idleTimeoutMessage, warnStreamBroke, type StreamBreakReason } from '../domain/stream-break';
+import { clientErrorMessage, TEMPORARILY_UNAVAILABLE } from '../domain/client-messages';
 import { logRequest } from '../middleware/logger';
 import { appFromRequest } from '../lib/app-attribution';
 import { normalizeRequest } from '../domain/normalize';
@@ -398,7 +399,7 @@ export async function handleChatCompletions(c: Context): Promise<Response> {
       case 'provider_unavailable':
         c.header('Retry-After', String(retryAfterSeconds(result.retryAfterMs)));
         return c.json(
-          { error: { message: 'provider unavailable', type: 'server_error', code: 'provider_unavailable' } },
+          { error: { message: TEMPORARILY_UNAVAILABLE, type: 'server_error', code: 'provider_unavailable' } },
           503,
         );
       case 'insufficient_credits':
@@ -428,10 +429,7 @@ export async function handleChatCompletions(c: Context): Promise<Response> {
     return c.json(
       {
         error: {
-          message:
-            result.failureKind === 'unreachable'
-              ? 'upstream provider unreachable'
-              : 'upstream provider error',
+          message: clientErrorMessage(result.norm),
           type: result.norm.type,
           code: result.norm.code,
         },
@@ -670,8 +668,8 @@ export async function handleChatCompletions(c: Context): Promise<Response> {
       streamed: false,
     }));
     return c.json(
-      { error: { message: 'upstream provider error', type: 'server_error', code: 'provider_error' } },
-      502,
+      { error: { message: TEMPORARILY_UNAVAILABLE, type: 'server_error', code: 'provider_error' } },
+      503,
     );
   }
 

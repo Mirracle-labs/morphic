@@ -1,4 +1,5 @@
 import { reserve, settle, InsufficientCreditsError, type Reservation } from '@morphic/db/billing';
+import { IMAGE_UNSUPPORTED } from './client-messages';
 import { estimatePromptTokens, estimatePromptTokensForReservation } from '@morphic/shared/credits';
 import {
   createRoutePlan,
@@ -468,7 +469,7 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
         kind: 'refusal',
         reason: 'unsupported_capability',
         route: null,
-        message: `model does not support ${capabilities.join(' or ')}`,
+        message: capabilities.join() === 'vision' ? IMAGE_UNSUPPORTED : `model does not support ${capabilities.join(' or ')}`,
         capabilities,
       };
     }

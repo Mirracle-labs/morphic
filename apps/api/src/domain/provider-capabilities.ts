@@ -99,7 +99,8 @@ export function legacyCapabilities(claims: unknown): {
     : [];
   return {
     supportsTools: !list.includes('no-tools'),
-    supportsVision: !list.includes('no-vision'),
+    // Images are forwarded only when claimed: a forgotten claim refuses an image instead of failing at the provider.
+    supportsVision: (list.includes('vision') || list.includes('multimodal')) && !list.includes('no-vision'),
     supportsReasoning: list.includes('reasoning'),
   };
 }

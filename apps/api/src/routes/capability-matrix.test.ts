@@ -299,7 +299,7 @@ test('Phase4: unsupported vision is refused with 400 before any upstream call or
   assert.equal(res.status, 400);
   const body = (await res.json()) as { error: { code: string; message: string } };
   assert.equal(body.error.code, 'unsupported_capability');
-  assert.match(body.error.message, /vision/);
+  assert.match(body.error.message, /does not accept images/);
   assert.equal(hits, 0);
   await assertNoUsageOrReservation(user.id);
 });

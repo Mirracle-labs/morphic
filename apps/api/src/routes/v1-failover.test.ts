@@ -145,6 +145,7 @@ async function mkModel(
     status?: 'active' | 'inactive' | 'deprecated';
     replacementModelAlias?: string | null;
     cost?: number | null;
+    capabilities?: string[];
   } = {},
 ) {
   const tag = uid();
@@ -163,6 +164,7 @@ async function mkModel(
       providerCostOutputPer1m: opts.cost ?? null,
       status: opts.status ?? 'active',
       replacementModelAlias: opts.replacementModelAlias ?? null,
+      capabilities: opts.capabilities ?? [],
     })
     .returning();
   created.modelIds.push(model!.id);
@@ -404,14 +406,14 @@ interface Row {
 }
 
 const rows: Row[] = [
-  { name: 'HTTP 400', mode: '400', failover: false, countAsFailure: false, status: 502, code: 'provider_error' },
+  { name: 'HTTP 400', mode: '400', failover: false, countAsFailure: false, status: 503, code: 'provider_error' },
   { name: 'HTTP 401', mode: '401', failover: true, countAsFailure: true, status: 503, code: 'provider_auth_failed' },
   { name: 'HTTP 402', mode: '402', failover: true, countAsFailure: true, status: 503, code: 'provider_auth_failed' },
-  { name: 'HTTP 404', mode: '404', failover: true, countAsFailure: true, status: 502, code: 'provider_error' },
+  { name: 'HTTP 404', mode: '404', failover: true, countAsFailure: true, status: 503, code: 'provider_error' },
   { name: 'HTTP 429', mode: '429', failover: true, countAsFailure: true, status: 429, code: 'provider_rate_limited' },
-  { name: 'HTTP 500', mode: '500', failover: true, countAsFailure: true, status: 502, code: 'provider_error' },
-  { name: '200 non-JSON', mode: '200-non-JSON', failover: true, countAsFailure: true, status: 502, code: 'provider_error' },
-  { name: '200 error body', mode: '200-error-body', failover: true, countAsFailure: true, status: 502, code: 'provider_error' },
+  { name: 'HTTP 500', mode: '500', failover: true, countAsFailure: true, status: 503, code: 'provider_error' },
+  { name: '200 non-JSON', mode: '200-non-JSON', failover: true, countAsFailure: true, status: 503, code: 'provider_error' },
+  { name: '200 error body', mode: '200-error-body', failover: true, countAsFailure: true, status: 503, code: 'provider_error' },
 ];
 
 for (const row of rows) {
@@ -528,7 +530,7 @@ test('1E: TTFB hang fails over within the configured budget and counts as ttfb_t
   assert.deepEqual(store.incrCalls, [failureKey(primary.id, model.providerModelId)]);
 });
 
-test('1E: a single-provider TTFB timeout is 504 and counts toward the circuit', async () => {
+test('1E: a single-provider TTFB timeout is 503 and counts toward the circuit', async () => {
   process.env.UPSTREAM_TTFB_TIMEOUT_MS = '60';
   const hits: string[] = [];
   const upstream = await startRoutedUpstream({ p: 'hang-before-headers' }, hits);
@@ -542,7 +544,7 @@ test('1E: a single-provider TTFB timeout is 504 and counts toward the circuit', 
   try {
     await withUpstream(upstream, async () => {
       const res = await chat(rawKey, { model: model.publicModelId, stream: true, messages: userMsg });
-      assert.equal(res.status, 504);
+      assert.equal(res.status, 503);
       assert.equal((await res.json()).error.code, 'provider_timeout');
     });
   } finally {
@@ -957,7 +959,7 @@ test('1E: three failing candidates mean exactly three dispatches and three failu
   try {
     await withUpstream(upstream, async () => {
       const res = await chat(rawKey, { model: model.publicModelId, messages: userMsg });
-      assert.equal(res.status, 502);
+      assert.equal(res.status, 503);
       assert.equal((await res.json()).error.code, 'provider_error');
     });
   } finally {
@@ -1006,7 +1008,7 @@ test('1E: a client abort records no failure and releases the half-open trial', a
         ac.signal,
       );
       // The client is gone; the gateway still settles instead of leaving the reservation open.
-      assert.equal(res.status, 502);
+      assert.equal(res.status, 503);
     });
   } finally {
     await upstream.close().catch(() => {});
@@ -1375,4 +1377,90 @@ test('1F: the provider alert seam fires only on 401/402/403/404', async () => {
   } finally {
     await upstream.close();
   }
+});
+
+const imageMessage = [
+  {
+    role: 'user',
+    content: [
+      { type: 'text', text: 'what is this' },
+      { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } },
+    ],
+  },
+];
+
+test('vision: a legacy model that does not claim it refuses an image before any provider call', async () => {
+  let hits = 0;
+  const upstream = await startMockUpstream(async (_req, res) => {
+    hits += 1;
+    await serveMode(res, 'ok');
+  });
+  const model = await mkModel((await mkProvider(upstream.baseUrl)).id);
+  const { rawKey } = await mkUser();
+
+  await withUpstream(upstream, async () => {
+    const res = await chat(rawKey, { model: model.publicModelId, messages: imageMessage });
+    assert.equal(res.status, 400);
+    const body = (await res.json()) as { error: { message: string; code: string } };
+    assert.equal(body.error.message, 'This model does not accept images.');
+    assert.equal(body.error.code, 'unsupported_capability');
+    assert.equal(hits, 0);
+  });
+});
+
+test('vision: an agent sending tools with an image is told about the image, not the tools', async () => {
+  const upstream = await startMockUpstream(async (_req, res) => serveMode(res, 'ok'));
+  const model = await mkModel((await mkProvider(upstream.baseUrl)).id);
+  const { rawKey } = await mkUser();
+  const tools = [{ type: 'function', function: { name: 'read', parameters: { type: 'object', properties: {} } } }];
+
+  await withUpstream(upstream, async () => {
+    const res = await chat(rawKey, { model: model.publicModelId, messages: imageMessage, tools });
+    assert.equal(res.status, 400);
+    assert.equal(((await res.json()) as { error: { message: string } }).error.message, 'This model does not accept images.');
+  });
+});
+
+test('vision: a provider refusing the image answers 400 and never takes the model down', async () => {
+  const upstream = await startMockUpstream(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    if (Buffer.concat(chunks).toString().includes('image_url')) {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'No endpoints found that support image input', code: 404 } }));
+      return;
+    }
+    await serveMode(res, 'ok');
+  });
+  const model = await mkModel((await mkProvider(upstream.baseUrl)).id, { capabilities: ['vision'] });
+  const { rawKey } = await mkUser();
+
+  await withUpstream(upstream, async () => {
+    for (let i = 0; i < 6; i += 1) {
+      const res = await chat(rawKey, { model: model.publicModelId, messages: imageMessage, stream: true });
+      assert.equal(res.status, 400, `image request ${i + 1}`);
+      const body = (await res.json()) as { error: { message: string; code: string } };
+      assert.equal(body.error.message, 'This model does not accept images.');
+      assert.equal(body.error.code, 'unsupported_capability');
+    }
+    const text = await chat(rawKey, { model: model.publicModelId, messages: userMsg });
+    assert.equal(text.status, 200, 'the circuit stayed closed');
+  });
+});
+
+test('a failing provider answers 503, never 502 or 504, with a plain message', async () => {
+  const upstream = await startMockUpstream(async (_req, res) => {
+    res.writeHead(500, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: { message: 'secret internal detail' } }));
+  });
+  const model = await mkModel((await mkProvider(upstream.baseUrl)).id);
+  const { rawKey } = await mkUser();
+
+  await withUpstream(upstream, async () => {
+    const res = await chat(rawKey, { model: model.publicModelId, messages: userMsg });
+    assert.equal(res.status, 503);
+    const body = (await res.json()) as { error: { message: string; code: string } };
+    assert.equal(body.error.message, 'The model is temporarily unavailable. Please retry.');
+    assert.equal(body.error.code, 'provider_error');
+  });
 });

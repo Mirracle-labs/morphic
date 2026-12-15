@@ -237,21 +237,13 @@ export const chatCompletionsRoute = createRoute({
       },
       description: 'Rate limit or concurrency limit exceeded',
     },
-    502: {
-      content: {
-        'application/json': {
-          schema: ErrorResponseSchema,
-        },
-      },
-      description: 'Upstream provider error or invalid upstream response',
-    },
     503: {
       content: {
         'application/json': {
           schema: ErrorResponseSchema,
         },
       },
-      description: 'Provider unavailable, routing unavailable, or provider not configured',
+      description: 'Provider failed or slow, provider unavailable, routing unavailable, or provider not configured',
     },
   },
 });
@@ -503,21 +495,13 @@ export const responsesRoute = createRoute({
       },
       description: 'Rate limit or concurrency limit exceeded',
     },
-    502: {
-      content: {
-        'application/json': {
-          schema: ErrorResponseSchema,
-        },
-      },
-      description: 'Upstream provider error or invalid upstream response',
-    },
     503: {
       content: {
         'application/json': {
           schema: ErrorResponseSchema,
         },
       },
-      description: 'Provider unavailable, routing unavailable, or provider not configured',
+      description: 'Provider failed or slow, provider unavailable, routing unavailable, or provider not configured',
     },
   },
 });

@@ -56,7 +56,9 @@ All API errors follow a consistent JSON structure.
 * **401**: Unauthorized (Missing, expired, or invalid credentials)
 * **402**: Payment Required (Insufficient credits)
 * **429**: Too Many Requests (Rate limit or concurrency limit exceeded)
-* **502/503/504**: Gateway Errors (Upstream provider issues)
+* **503**: The model is temporarily unavailable, or took too long. Safe to retry. Inference endpoints do not use 502 or 504.
+
+A request with an image to a model that does not accept images is refused with `400` and `This model does not accept images.`
 
 ### 402: Credit budget
 

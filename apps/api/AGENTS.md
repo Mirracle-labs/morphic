@@ -67,11 +67,17 @@ Consecutive turns of one role are merged, and `max_tokens` is clamped to the ser
 - `count_tokens` is computed locally (characters / 4) and never calls a provider.
 - Stop reason: any tool call gives `tool_use`, `length` gives `max_tokens`, otherwise `end_turn`.
 - Stream: `message_start`, then content blocks, `message_delta`, `message_stop`. Text streams as it arrives; tool calls are sent at the end. Reasoning is not forwarded. Idle heartbeat is `: ping`, failure is `event: error`, and there is no `[DONE]`. Billing reserve refusals use `invalid_request_error`; upstream failures remain `api_error`, and an idle upstream carries the same message as on chat completions.
-- Upstream errors: 400 and 422 give `invalid_request_error`, 401 `authentication_error`, 429 `rate_limit_error`, 503 and 529 `overloaded_error` (529), everything else `api_error` (500).
+- Upstream errors: 400 and 422 give `invalid_request_error`, 401 `authentication_error`, 429 `rate_limit_error`, 503 and 529 `overloaded_error` (529), a refused image `invalid_request_error` (400), everything else `api_error` (500).
 
 ## Capability matrix
 
 Each `model_provider_pool` row declares what its provider can do (`packages/db/src/schema.ts`). A request that uses tools or images skips entries that cannot serve it, and is refused with `400 unsupported_capability` before reserving when none can. An entry with `reasoning_echo_required` gets `reasoning_content` re-sent from a per-process cache, and `tool_choice: required` becomes `auto` on the Anthropic route.
+
+A model without pool rows takes images only when its `capabilities` claim `vision` or `multimodal`. A provider that refuses the image anyway (404 "No endpoints found that support image input", or an explicit 400/415/422 refusal) answers `400 unsupported_capability` and is not counted against the circuit.
+
+## Provider failures
+
+The gateway never answers an inference request with 502 or 504: the proxy in front replaces those with its own page. A failed or slow provider is `503` with code `provider_error` or `provider_timeout` on chat completions and Responses, and a fixed sentence from `domain/client-messages.ts`. No provider text or status reaches the client.
 
 The reasoning cache and provider key cooldowns are per process, so two nodes do not share them.
 

@@ -101,7 +101,7 @@ test('4. finish_reason: content_filter maps to incomplete content_filter', () =>
   assert.deepEqual(info.incomplete, { reason: 'content_filter' });
 });
 
-test('5. Missing choices throws GatewayError 502', () => {
+test('5. Missing choices throws GatewayError 503', () => {
   const chat: ChatCompletion = {
     id: 'c3',
     created: 1790000000,
@@ -111,7 +111,7 @@ test('5. Missing choices throws GatewayError 502', () => {
 
   assert.throws(
     () => fromChatCompletion(chat, mockReq),
-    (err: unknown) => err instanceof GatewayError && err.status === 502 && err.code === 'upstream_error',
+    (err: unknown) => err instanceof GatewayError && err.status === 503 && err.code === 'upstream_error',
   );
 });
 

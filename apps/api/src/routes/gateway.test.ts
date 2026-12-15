@@ -588,10 +588,10 @@ test('Phase1: a mid-stream upstream break yields a sanitized error chunk and [DO
 // Phase 1.2 freezes the existing OpenAI error mapping. Upstream text/status/provider
 // never reach the client; `request_id` is always present.
 for (const [upstreamStatus, clientStatus, code] of [
-  [400, 502, 'provider_error'],
+  [400, 503, 'provider_error'],
   [401, 503, 'provider_auth_failed'],
   [429, 429, 'provider_rate_limited'],
-  [500, 502, 'provider_error'],
+  [500, 503, 'provider_error'],
 ] as const) {
   test(`Phase1: upstream ${upstreamStatus} keeps its current OpenAI mapping and leaks nothing`, async () => {
     const prov = await mkProvider(`map${upstreamStatus}`, `http://map${upstreamStatus}.upstream.test`);
@@ -612,7 +612,7 @@ for (const [upstreamStatus, clientStatus, code] of [
   });
 }
 
-test('Phase1: a 200 non-JSON upstream body is sanitized into a 502 (pooling 0b)', async () => {
+test('Phase1: a 200 non-JSON upstream body is sanitized into a 503 (pooling 0b)', async () => {
   const prov = await mkProvider('nonjson', 'http://nonjson.upstream.test');
   const model = await mkModel(prov.id);
   const { user, rawKey } = await mkUser(1_000_000);
@@ -621,7 +621,7 @@ test('Phase1: a 200 non-JSON upstream body is sanitized into a 502 (pooling 0b)'
     () => new Response('not-json-at-all', { status: 200, headers: { 'content-type': 'text/html' } }),
     () => chat(rawKey, { model: model.publicModelId, messages: [{ role: 'user', content: 'hi' }] }),
   );
-  assert.equal(res.status, 502);
+  assert.equal(res.status, 503);
   const text = await res.text();
   assert.equal(text.includes('not-json-at-all'), false);
   assert.equal(JSON.parse(text).error.code, 'provider_error');

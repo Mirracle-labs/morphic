@@ -57,11 +57,12 @@ export interface CatalogModel {
 
 /**
  * Whether the gateway forwards image parts for this model. Mirrors the router in apps/api: with an enabled
- * pool, some entry must declare vision; otherwise the legacy capability list allows it unless it says no-vision.
+ * pool, some entry must declare vision; otherwise the legacy capability list must claim vision or multimodal.
  */
 export function gatewayAcceptsImages(capabilities: string[], poolVision: boolean[]): boolean {
   if (isPoolEnabled() && poolVision.length) return poolVision.some(Boolean);
-  return !capabilities.some((c) => c.toLowerCase() === 'no-vision');
+  const claims = capabilities.map((c) => c.toLowerCase());
+  return (claims.includes('vision') || claims.includes('multimodal')) && !claims.includes('no-vision');
 }
 
 /**

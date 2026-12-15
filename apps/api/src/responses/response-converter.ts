@@ -165,7 +165,7 @@ export function messageToOutputItems(message: ChatMessage): OutputItem[] {
  * @param chat ChatCompletion from upstream
  * @param req Original ResponsesRequest
  * @returns ResponsesObject
- * @throws GatewayError 502 when choices[0] is missing
+ * @throws GatewayError 503 when choices[0] is missing
  */
 export function fromChatCompletion(chat: ChatCompletion, req: ResponsesRequest): ResponsesObject {
   const choice = chat.choices?.[0];

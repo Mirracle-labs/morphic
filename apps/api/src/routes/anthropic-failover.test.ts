@@ -574,7 +574,7 @@ test('Phase3: all circuits open is 503 provider_unavailable with a clamped Retry
     };
     assert.equal(body.type, 'error');
     assert.equal(body.error.type, 'api_error');
-    assert.equal(body.error.message, 'provider unavailable');
+    assert.equal(body.error.message, 'The model is temporarily unavailable. Please retry.');
     const retryAfter = Number(res.headers.get('retry-after'));
     assert.ok(Number.isInteger(retryAfter), 'Retry-After is an integer number of seconds');
     assert.ok(retryAfter >= 1 && retryAfter <= 120, `Retry-After ${retryAfter} is clamped`);

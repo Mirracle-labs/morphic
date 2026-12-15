@@ -26,6 +26,7 @@ import {
 } from '../domain/completion';
 import { UpstreamIdleTimeoutError } from '../domain/router';
 import { idleTimeoutMessage, warnStreamBroke, type StreamBreakReason } from '../domain/stream-break';
+import { clientErrorMessage, IMAGE_UNSUPPORTED, TEMPORARILY_UNAVAILABLE } from '../domain/client-messages';
 import { translateAnthropicRequest } from '../domain/anthropic/request';
 import { translateAnthropicResponse } from '../domain/anthropic/response';
 import { createAnthropicStreamTranslator } from '../domain/anthropic/stream';
@@ -111,7 +112,7 @@ function refusalStatus(
         message: 'unsupported capability',
       };
     case 'provider_unavailable':
-      return { status: 503 as const, type: 'api_error' as const, message: 'provider unavailable' };
+      return { status: 503 as const, type: 'api_error' as const, message: TEMPORARILY_UNAVAILABLE };
     case 'insufficient_credits':
     case 'in_flight_budget_exhausted':
       return { status: 402 as const, type: 'invalid_request_error' as const, message: 'insufficient credits' };
@@ -125,6 +126,9 @@ function refusalStatus(
 
 /** Upstream/provider details stay internal; only the protocol-level class is exposed. */
 function failureStatus(failure: CompletionFailure) {
+  if (failure.norm.code === 'unsupported_capability') {
+    return { status: 400 as const, type: 'invalid_request_error' as const, message: IMAGE_UNSUPPORTED };
+  }
   const upstream = failure.upstreamStatus;
   if (upstream === 400 || upstream === 422) {
     return { status: 400 as const, type: 'invalid_request_error' as const, message: 'invalid request' };
@@ -136,9 +140,9 @@ function failureStatus(failure: CompletionFailure) {
     return { status: 429 as const, type: 'rate_limit_error' as const, message: 'rate limit exceeded' };
   }
   if (upstream === 503 || upstream === 529) {
-    return { status: 529 as const, type: 'overloaded_error' as const, message: 'provider overloaded' };
+    return { status: 529 as const, type: 'overloaded_error' as const, message: TEMPORARILY_UNAVAILABLE };
   }
-  return { status: 500 as const, type: 'api_error' as const, message: 'upstream provider error' };
+  return { status: 500 as const, type: 'api_error' as const, message: clientErrorMessage(failure.norm) };
 }
 
 /** Claude aliases all land on one configured public model; unknown Claude ids included. */
