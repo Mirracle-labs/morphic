@@ -33,6 +33,11 @@ jobs:
       - run: node --test "scripts/*.test.mjs"
       - run: pnpm test:web
       - run: pnpm --filter @morphic/shared test
+      # Typecheck and lint do not catch everything `next build` does. No secrets or database are needed.
+      - name: Build the web app
+        run: pnpm --filter @morphic/web build
+        env:
+          NEXT_TELEMETRY_DISABLED: '1'
 
   api-tests:
     runs-on: ubuntu-latest
