@@ -5,6 +5,7 @@ import { getServerTranslation } from '@/lib/i18n/server';
 import { ALERTS, ALERTS_TTL_MS, loadAlerts } from '@/lib/admin-insights';
 import { memo } from '@/lib/memo';
 import { reconcileUserBalance, releaseStuckReservations } from '@/lib/admin-actions';
+import { ActionForm } from '../action-form';
 import { formatCredits, formatTokenEstimate, timeAgo } from '@/lib/utils';
 import { AutoRefresh } from '@/components/AutoRefresh';
 import { AlertTriangle, CheckCircle2 } from 'lucide-react';
@@ -120,12 +121,21 @@ export default async function AdminAlerts() {
                       {formatCredits(m.cached - m.ledger)}
                     </td>
                     <td className="py-2.5 px-3 text-right">
-                      <form action={reconcileUserBalance}>
+                      <ActionForm
+                        action={reconcileUserBalance}
+                        submitLabel={en ? 'Fix' : 'Perbaiki'}
+                        submitClassName="inline-flex items-center gap-1.5 rounded-xl border border-neutral-200 bg-white px-3 py-1.5 text-xs font-semibold hover:bg-neutral-100 cursor-pointer"
+                        confirm={{
+                          title: en ? 'Reconcile cached balance' : 'Sinkronkan saldo dari ledger',
+                          description: en
+                            ? `Overwrite cached balance for ${m.email} from ${formatCredits(m.cached)} to ${formatCredits(m.ledger)} to match the credit ledger?`
+                            : `Timpa saldo tersimpan ${m.email} dari ${formatCredits(m.cached)} menjadi ${formatCredits(m.ledger)} agar cocok dengan credit ledger?`,
+                          confirmLabel: en ? 'Reconcile balance' : 'Perbaiki saldo',
+                          tone: 'warning',
+                        }}
+                      >
                         <input type="hidden" name="userId" value={m.userId} />
-                        <button type="submit" className="rounded-xl border border-neutral-200 bg-white px-3 py-1.5 text-xs font-semibold hover:bg-neutral-100">
-                          {en ? 'Fix' : 'Perbaiki'}
-                        </button>
-                      </form>
+                      </ActionForm>
                     </td>
                   </tr>
                 ))}
@@ -145,11 +155,19 @@ export default async function AdminAlerts() {
         count={a.stuckTotal.n}
         action={
           a.stuckTotal.n > 0 && (
-            <form action={releaseStuckReservations}>
-              <button type="submit" className="rounded-xl bg-neutral-950 px-3 py-1.5 text-xs font-bold text-white hover:bg-neutral-800">
-                {en ? 'Release all' : 'Lepas semua'}
-              </button>
-            </form>
+            <ActionForm
+              action={releaseStuckReservations}
+              submitLabel={en ? 'Release all' : 'Lepas semua'}
+              submitClassName="inline-flex items-center gap-1.5 rounded-xl bg-neutral-950 px-3 py-1.5 text-xs font-bold text-white hover:bg-neutral-800 cursor-pointer"
+              confirm={{
+                title: en ? 'Release expired reservations' : 'Lepas reservasi nyangkut',
+                description: en
+                  ? `Release ${a.stuckTotal.n} expired reservation(s) and return ${formatCredits(a.stuckTotal.credits)} held credits back to user balances/entitlements?`
+                  : `Lepas ${a.stuckTotal.n} reservasi kedaluwarsa dan kembalikan ${formatCredits(a.stuckTotal.credits)} kredit tertahan ke saldo/entitlement pengguna?`,
+                confirmLabel: en ? 'Release all' : 'Lepas semua',
+                tone: 'warning',
+              }}
+            />
           )
         }
       >

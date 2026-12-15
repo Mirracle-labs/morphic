@@ -1,5 +1,6 @@
 import { requireAdminForStepUp } from '@/lib/actions';
 import { AdminShell } from './admin-shell';
+import { AdminToastHost } from './admin-toast-host';
 import { ApiStatusBanner } from './api-status-banner';
 import { StepUpWatcher } from './step-up-watcher';
 
@@ -17,6 +18,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
       }}
     >
       <StepUpWatcher />
+      <AdminToastHost />
       <ApiStatusBanner />
       {children}
     </AdminShell>
