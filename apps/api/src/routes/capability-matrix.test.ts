@@ -21,6 +21,7 @@ process.env.CB_FAILURE_THRESHOLD = '5';
 process.env.CB_FAILURE_WINDOW_MS = '60000';
 
 const { app } = await import('../app');
+const { drainSettlements } = await import('../domain/completion');
 const { invalidateRouterCache } = await import('../domain/router');
 const { clearReasoningEchoCache } = await import('../domain/anthropic/reasoning-cache');
 
@@ -153,6 +154,8 @@ afterEach(() => {
 });
 
 after(async () => {
+  // A settlement still writing would deadlock with the deletes below, which null out the rows it holds.
+  await drainSettlements();
   if (created.poolIds.length) {
     await db.delete(s.modelProviderPool).where(inArray(s.modelProviderPool.id, created.poolIds));
   }

@@ -22,6 +22,7 @@ process.env.TEST_UPSTREAM_KEY = 'sk-test';
 process.env.ANTHROPIC_ENABLED = 'true';
 
 const { app } = await import('../app');
+const { drainSettlements } = await import('../domain/completion');
 import { freezeRateWindow } from '../test-helpers/rate-window';
 const { invalidateRouterCache } = await import('../domain/router');
 
@@ -45,6 +46,8 @@ afterEach(() => {
 });
 
 after(async () => {
+  // A settlement still writing would deadlock with the deletes below, which null out the rows it holds.
+  await drainSettlements();
   if (created.poolIds.length) {
     await db.delete(s.modelProviderPool).where(inArray(s.modelProviderPool.id, created.poolIds));
   }

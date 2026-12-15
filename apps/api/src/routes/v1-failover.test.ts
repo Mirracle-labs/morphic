@@ -208,6 +208,8 @@ afterEach(() => {
 });
 
 after(async () => {
+  // A settlement still writing would deadlock with the deletes below, which null out the rows it holds.
+  await drainSettlements();
   if (created.poolIds.length) {
     await db.delete(s.modelProviderPool).where(inArray(s.modelProviderPool.id, created.poolIds));
   }
