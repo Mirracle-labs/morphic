@@ -476,7 +476,7 @@ Needed before running `pnpm --filter @morphic/api test`.
 - The "local is newer" guard in bootstrap checks only `users`, `credit_ledger` and `usage_records`. Before bootstrapping, make sure the local-only rows may be lost. Their contents are still in the H2 backup.
 - Timestamp precision differences (local `.294`, Neon `.294911`) come from the `legacy` sync and are not a concern. Bootstrap tidies them up.
 
-**When Node times out connecting to Neon (`ETIMEDOUT`, IPv6 `ENETUNREACH`).** Bootstrap uses the Neon direct endpoint (without `-pooler`). Node 24 gives each IP address only 250 ms, which can be exceeded from a phone to us-east-2. Raise the limit with an environment variable:
+**When Node times out connecting to Neon (`ETIMEDOUT`, IPv6 `ENETUNREACH`).** Bootstrap uses the Neon direct endpoint (without `-pooler`). Node 24 gives each IP address only 250 ms, which a phone on a slow link, or a distant Neon region, can exceed. Raise the limit with an environment variable:
 ```bash
 NODE_OPTIONS=--network-family-autoselection-attempt-timeout=3000 pnpm db:mirror-bootstrap
 ```

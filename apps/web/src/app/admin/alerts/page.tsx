@@ -73,8 +73,8 @@ export default async function AdminAlerts() {
           </h1>
           <p className="mt-0.5 text-xs text-neutral-500 sm:text-sm">
             {en
-              ? 'Unusual usage and billing problems, recomputed every 30 seconds.'
-              : 'Pemakaian tidak wajar dan masalah billing, dihitung ulang tiap 30 detik.'}
+              ? 'Unusual usage and billing problems, recomputed every 5 minutes.'
+              : 'Pemakaian tidak wajar dan masalah billing, dihitung ulang tiap 5 menit.'}
           </p>
         </div>
         <Link

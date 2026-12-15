@@ -1,6 +1,6 @@
 # Backend features
 
-One document per `apps/api` feature. Read it before changing that feature.
+One document per backend feature, in `apps/api` or `packages/db`. Read it before changing that feature.
 
 | Feature | Document |
 |---|---|

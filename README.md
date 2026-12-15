@@ -35,6 +35,8 @@ pnpm dev                   # web :3000, api :8787
 # 3. Run the tests
 pnpm test:web              # frontend unit tests
 pnpm test:api              # API tests against a real database: use a disposable one (.env.test)
+pnpm --filter @morphic/shared test   # credit math and shared helpers (`pnpm test` skips these)
+pnpm typecheck && pnpm lint && pnpm check:docs
 ```
 
 First admin: sign in once with Google, then run
