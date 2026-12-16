@@ -149,27 +149,29 @@ export function ModelsView({ initialModels, pools }: { initialModels: any[]; poo
         </div>
       </div>
 
-      <section aria-labelledby="pools-title" className="space-y-3">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-          <div>
-            <h2 id="pools-title" suppressHydrationWarning className="text-base font-semibold text-neutral-950">
-              {en ? 'Model pools' : 'Pool model'}
-            </h2>
-            <p suppressHydrationWarning className="text-xs text-neutral-600 max-w-2xl">
-              {en
-                ? 'Pools group models at one credits per 1M price. Calling a model by its own ID uses that model’s price.'
-                : 'Pool mengelompokkan model dengan satu harga kredit per 1M. Memanggil model lewat ID-nya memakai harga model itu.'}
-            </p>
+      {pools.length > 0 && (
+        <section aria-labelledby="pools-title" className="space-y-3">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+            <div>
+              <h2 id="pools-title" suppressHydrationWarning className="text-base font-semibold text-neutral-950">
+                {en ? 'Model pools' : 'Pool model'}
+              </h2>
+              <p suppressHydrationWarning className="text-xs text-neutral-600 max-w-2xl">
+                {en
+                  ? 'Pools group models at one credits per 1M price. Calling a model by its own ID uses that model’s price.'
+                  : 'Pool mengelompokkan model dengan satu harga kredit per 1M. Memanggil model lewat ID-nya memakai harga model itu.'}
+              </p>
+            </div>
+            <Link
+              href="/dashboard/billing"
+              className="inline-flex min-h-10 shrink-0 items-center justify-center rounded-xl bg-neutral-950 px-4 text-xs font-semibold text-white transition-colors hover:bg-neutral-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950 focus-visible:ring-offset-2"
+            >
+              <span suppressHydrationWarning>{en ? 'Top up credits' : 'Isi saldo kredit'}</span>
+            </Link>
           </div>
-          <Link
-            href="/dashboard/billing"
-            className="inline-flex min-h-10 shrink-0 items-center justify-center rounded-xl bg-neutral-950 px-4 text-xs font-semibold text-white transition-colors hover:bg-neutral-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950 focus-visible:ring-offset-2"
-          >
-            <span suppressHydrationWarning>{en ? 'Top up credits' : 'Isi saldo kredit'}</span>
-          </Link>
-        </div>
-        <TierCards en={en} pools={pools} />
-      </section>
+          <TierCards en={en} pools={pools} />
+        </section>
+      )}
 
       {/* Filter Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-2xl bg-white border border-neutral-200/90 shadow-2xs">

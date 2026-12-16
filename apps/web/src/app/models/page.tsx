@@ -118,12 +118,14 @@ async function loadCatalog(): Promise<{ models: CatalogModel[]; pools: PoolCard[
 
   // Only models the gateway can serve right now, so this count matches the dashboard's "ready".
   const ready = readyModelIds(models, providers, pool);
-  const pools: PoolCard[] = poolRows.map((poolRow) => ({
-    ...poolRow,
-    models: models
-      .filter((model) => ready.has(model.id) && model.poolId === poolRow.id)
-      .map((model) => model.displayName),
-  }));
+  const pools: PoolCard[] = poolRows
+    .map((poolRow) => ({
+      ...poolRow,
+      models: models
+        .filter((model) => ready.has(model.id) && model.poolId === poolRow.id)
+        .map((model) => model.displayName),
+    }))
+    .filter((pool) => pool.models.length > 0);
   // Upstream providers stay on the server; the page only learns about the model.
   const live = models.filter((m) => ready.has(m.id)).map(({ id, providerId: _p, fallbackProviderId: _f, poolId: _pool, ...m }) => ({
     ...m,

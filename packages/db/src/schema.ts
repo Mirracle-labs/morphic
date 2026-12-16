@@ -197,7 +197,7 @@ export const models = pgTable(
     providerCostOutputPer1m: bigint('provider_cost_output_per_1m', { mode: 'number' }),
     providerCostCachedInputPer1m: bigint('provider_cost_cached_input_per_1m', { mode: 'number' }),
     status: text('status', { enum: ['active', 'inactive', 'deprecated'] }).notNull().default('active'),
-    // Null = priced per model. Set = bills at the tier's fixed price (see tierCreditsPer1m).
+    // Legacy unused column; kept until a separate primary-first drop migration.
     tier: text('tier', { enum: ['frontier', 'thinking', 'flash'] }),
     poolId: uuid('pool_id').references(() => modelPools.id, { onDelete: 'restrict' }),
     poolWeight: integer('pool_weight').notNull().default(100),

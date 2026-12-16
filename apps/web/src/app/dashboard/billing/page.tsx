@@ -69,10 +69,12 @@ const loadPools = async (): Promise<PoolCard[]> => {
       .from(s.models)
       .where(and(eq(s.models.status, 'active'), isNotNull(s.models.poolId))),
   ]);
-  return pools.map((pool) => ({
-    ...pool,
-    models: members.filter((member) => member.poolId === pool.id).map((member) => member.name),
-  }));
+  return pools
+    .map((pool) => ({
+      ...pool,
+      models: members.filter((member) => member.poolId === pool.id).map((member) => member.name),
+    }))
+    .filter((pool) => pool.models.length > 0);
 };
 
 const PACKAGE_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

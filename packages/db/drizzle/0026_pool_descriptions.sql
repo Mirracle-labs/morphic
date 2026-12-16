@@ -1,4 +1,1 @@
--- Custom SQL migration file, put your code below! --
-UPDATE "model_pools" SET "description" = 'Fast, low-cost models for chat, extraction and high-volume jobs.' WHERE "id" = 'b0a0c809-bd7f-4fd4-ac23-ef2fc8a5bff2' AND "description" IS NULL;--> statement-breakpoint
-UPDATE "model_pools" SET "description" = 'Reasoning models that work through code, math and multi-step tasks.' WHERE "id" = '1a065f44-d1b0-4238-a4c0-3556310ec1d9' AND "description" IS NULL;--> statement-breakpoint
-UPDATE "model_pools" SET "description" = 'The most capable models, including uncensored variants.' WHERE "id" = '20a42ac4-898d-43c4-b4a9-cbd4c2dbd408' AND "description" IS NULL;
+-- No-op: starting pools were removed to make pools strictly opt-in; kept to preserve migration journal order.

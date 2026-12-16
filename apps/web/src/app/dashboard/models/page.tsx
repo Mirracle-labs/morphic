@@ -69,12 +69,14 @@ async function loadDashboardModels() {
       circuitBreakerState: { state: (circuitBreakerState as { state?: string } | null)?.state ?? 'closed' },
       ready: ready.has(id),
     }));
-    const pools: PoolCard[] = poolRows.map((poolRow) => ({
-      ...poolRow,
-      models: rows
-        .filter((row) => ready.has(row.id) && row.poolId === poolRow.id)
-        .map((row) => row.displayName),
-    }));
+    const pools: PoolCard[] = poolRows
+      .map((poolRow) => ({
+        ...poolRow,
+        models: rows
+          .filter((row) => ready.has(row.id) && row.poolId === poolRow.id)
+          .map((row) => row.displayName),
+      }))
+      .filter((pool) => pool.models.length > 0);
     return { models, pools };
   });
 }
