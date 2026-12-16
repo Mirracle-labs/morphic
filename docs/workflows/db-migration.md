@@ -40,6 +40,8 @@ pnpm db:migrate --fallback    # mirror
 pnpm db:migrate               # primary
 ```
 
+`pnpm db:migrate --fallback` automatically uses `DATABASE_URL_FALLBACK_ADMIN` when present in `.env`, otherwise it falls back to `DATABASE_URL_FALLBACK`.
+
 If the mirror step fails with `permission denied`, the application role has no DDL rights. Run it as the database owner:
 
 ```bash

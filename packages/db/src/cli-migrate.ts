@@ -27,7 +27,7 @@ if (fs.existsSync(rootEnvPath)) {
 const USAGE = `Usage: pnpm db:migrate [options]
 
 Options:
-  --fallback     Apply migrations to DATABASE_URL_FALLBACK instead of DATABASE_URL
+  --fallback     Apply migrations to DATABASE_URL_FALLBACK_ADMIN when set, otherwise DATABASE_URL_FALLBACK, instead of DATABASE_URL
   -h, --help     Show this help (via pnpm: pnpm db:migrate -- --help)`;
 
 const rawArgs = process.argv.slice(2);
@@ -80,19 +80,21 @@ function formatMigrationError(err: unknown): void {
 }
 
 async function main(): Promise<void> {
-  const targetUrl = useFallback ? getFallbackConnectionString() : getConnectionString();
+  const fallbackAdmin = process.env.DATABASE_URL_FALLBACK_ADMIN?.trim() || undefined;
+  const targetUrl = useFallback ? fallbackAdmin || getFallbackConnectionString() : getConnectionString();
   if (!targetUrl) {
     console.error(
       useFallback
-        ? '[db:migrate] ERROR: DATABASE_URL_FALLBACK is not configured.'
+        ? '[db:migrate] ERROR: DATABASE_URL_FALLBACK_ADMIN / DATABASE_URL_FALLBACK is not configured.'
         : '[db:migrate] ERROR: DATABASE_URL is not configured.',
     );
     process.exit(1);
   }
 
   const migrationsFolder = resolve(__dirname, '../drizzle');
+  const targetLabel = useFallback ? (fallbackAdmin ? 'fallback-admin' : 'fallback') : 'primary';
   console.log(
-    `[db:migrate] Applying migrations to ${safeHostLabel(targetUrl)} (${useFallback ? 'fallback' : 'primary'})...`,
+    `[db:migrate] Applying migrations to ${safeHostLabel(targetUrl)} (${targetLabel})...`,
   );
 
   const client = postgres(targetUrl, { max: 1, connect_timeout: 15 });

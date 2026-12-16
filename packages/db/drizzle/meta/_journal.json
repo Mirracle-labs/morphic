@@ -204,6 +204,13 @@
       "when": 1797350092349,
       "tag": "0028_dry_carmella_unuscione",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1797418463887,
+      "tag": "0029_outgoing_wendigo",
+      "breakpoints": true
     }
   ]
 }
