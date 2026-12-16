@@ -9,7 +9,7 @@ import { after, afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { db, schema as s, withTransaction } from '@morphic/db';
-import { getBalance, grantCredits, grantPackage, reserve } from '@morphic/db/billing';
+import { getBalance, grantCredits, grantEntitlement, grantPackage, reserve } from '@morphic/db/billing';
 import { eq, inArray } from 'drizzle-orm';
 import {
   contentChunk,
@@ -25,6 +25,14 @@ import {
 } from '../test-helpers/mock-upstream';
 import type { CircuitStore } from '../domain/circuit-breaker';
 import type { ProviderAlertEvent } from '../domain/completion';
+import {
+  buildPoolStickyKey,
+  createMemoryPoolStateStore,
+  readPoolShareCounts,
+  readStickyModel,
+  setPoolStateStoreForTests,
+  writeStickyModel,
+} from '../domain/pool-state';
 
 process.env.TEST_UPSTREAM_KEY = 'sk-test';
 process.env.RESPONSES_API_ENABLED = 'true';
@@ -102,7 +110,12 @@ function createSpyStore(): SpyStore {
 
 // ── DB fixtures ─────────────────────────────────────────────────────────────
 
-const created = { providerIds: [] as string[], modelIds: [] as string[], poolIds: [] as string[] };
+const created = {
+  providerIds: [] as string[],
+  modelIds: [] as string[],
+  poolIds: [] as string[],
+  modelPoolIds: [] as string[],
+};
 
 async function mkUser(credits = 1_000_000) {
   const tag = uid();
@@ -145,7 +158,15 @@ async function mkModel(
     status?: 'active' | 'inactive' | 'deprecated';
     replacementModelAlias?: string | null;
     cost?: number | null;
+    cachedPrice?: number | null;
+    providerCostCached?: number | null;
+    inputPrice?: number;
+    outputPrice?: number;
     capabilities?: string[];
+    poolId?: string | null;
+    poolWeight?: number;
+    imageTokenAllowance?: number | null;
+    contextLength?: number;
   } = {},
 ) {
   const tag = uid();
@@ -157,14 +178,19 @@ async function mkModel(
       publicModelId: `p1e-model-${tag}`,
       providerModelId: opts.providerModelId ?? `upstream/p1e-${tag}`,
       displayName: 'P1E',
-      contextLength: 8192,
-      inputCreditsPer1m: 1_000_000,
-      outputCreditsPer1m: 1_000_000,
+      contextLength: opts.contextLength ?? 8192,
+      inputCreditsPer1m: opts.inputPrice ?? 1_000_000,
+      outputCreditsPer1m: opts.outputPrice ?? 1_000_000,
+      cachedInputCreditsPer1m: opts.cachedPrice ?? null,
       providerCostInputPer1m: opts.cost ?? null,
       providerCostOutputPer1m: opts.cost ?? null,
+      providerCostCachedInputPer1m: opts.providerCostCached ?? null,
       status: opts.status ?? 'active',
       replacementModelAlias: opts.replacementModelAlias ?? null,
       capabilities: opts.capabilities ?? [],
+      poolId: opts.poolId ?? null,
+      poolWeight: opts.poolWeight ?? 100,
+      imageTokenAllowance: opts.imageTokenAllowance ?? null,
     })
     .returning();
   created.modelIds.push(model!.id);
@@ -172,10 +198,48 @@ async function mkModel(
   return model!;
 }
 
+async function mkModelPool(opts: {
+  inputCreditsPer1m?: number;
+  outputCreditsPer1m?: number;
+  cachedInputCreditsPer1m?: number | null;
+  marginFloorBps?: number;
+  floorEnabled?: boolean;
+  status?: 'active' | 'inactive';
+  maxAttempts?: number;
+  slug?: string;
+} = {}) {
+  const tag = uid();
+  const [pool] = await db
+    .insert(s.modelPools)
+    .values({
+      slug: opts.slug ?? `p2-pool-${tag}`.slice(0, 32),
+      displayName: 'P2 pool',
+      inputCreditsPer1m: opts.inputCreditsPer1m ?? 1_000_000,
+      outputCreditsPer1m: opts.outputCreditsPer1m ?? 1_000_000,
+      cachedInputCreditsPer1m: opts.cachedInputCreditsPer1m ?? null,
+      marginFloorBps: opts.marginFloorBps ?? 1500,
+      floorEnabled: opts.floorEnabled ?? true,
+      status: opts.status ?? 'active',
+      maxAttempts: opts.maxAttempts ?? 4,
+    })
+    .returning();
+  created.modelPoolIds.push(pool!.id);
+  invalidateRouterCache();
+  return pool!;
+}
+
 async function mkPool(
   modelId: string,
   providerId: string,
-  opts: { providerModelId: string; priority: number; costInputPer1m?: number | null; costOutputPer1m?: number | null; supportsVision?: boolean },
+  opts: {
+    providerModelId: string;
+    priority: number;
+    costInputPer1m?: number | null;
+    costOutputPer1m?: number | null;
+    costCachedInputPer1m?: number | null;
+    supportsVision?: boolean;
+    supportsTools?: boolean;
+  },
 ) {
   const [row] = await db
     .insert(s.modelProviderPool)
@@ -186,9 +250,11 @@ async function mkPool(
       priority: opts.priority,
       weight: 100,
       isEnabled: true,
+      supportsTools: opts.supportsTools ?? true,
       supportsVision: opts.supportsVision ?? false,
       costInputPer1m: opts.costInputPer1m ?? null,
       costOutputPer1m: opts.costOutputPer1m ?? null,
+      costCachedInputPer1m: opts.costCachedInputPer1m ?? null,
     })
     .returning();
   created.poolIds.push(row!.id);
@@ -215,6 +281,9 @@ after(async () => {
   }
   if (created.modelIds.length) {
     await db.delete(s.models).where(inArray(s.models.id, created.modelIds));
+  }
+  if (created.modelPoolIds.length) {
+    await db.delete(s.modelPools).where(inArray(s.modelPools.id, created.modelPoolIds));
   }
   if (created.providerIds.length) {
     await db.delete(s.providers).where(inArray(s.providers.id, created.providerIds));
@@ -1538,4 +1607,1316 @@ test('a failing provider answers 503, never 502 or 504, with a plain message', a
     assert.equal(body.error.message, 'The model is temporarily unavailable. Please retry.');
     assert.equal(body.error.code, 'provider_error');
   });
+});
+
+// ── Phase 2: pool alias routing and no-loss rules ────────────────────────────
+
+test('Phase2: pool slug serves a pool plan at pool price, sets default output cap and served header', async () => {
+  let forwarded: Record<string, unknown> | null = null;
+  const upstream = await startMockUpstream(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    forwarded = JSON.parse(raw) as Record<string, unknown>;
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(okCompletionBody('pool-ok')));
+  });
+  const provider = await mkProvider(upstream.baseUrl);
+  const pool = await mkModelPool();
+  const member = await mkModel(provider.id, { poolId: pool.id, cost: 200_000 });
+  await mkPool(member.id, provider.id, { providerModelId: 'up/pool-ok', priority: 1 });
+  const { user, rawKey } = await mkUser(1_000_000);
+
+  const res = await withUpstream(upstream, async () =>
+    chat(rawKey, { model: pool.slug, messages: userMsg }),
+  );
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('x-morphic-served-model'), member.publicModelId);
+  const body = (await res.json()) as { model: string };
+  assert.equal(body.model, pool.slug, 'response model is what the client sent');
+  assert.equal(forwarded!.max_tokens, 8192, 'pool request sets the reserved output cap even when the client sent none');
+
+  await drainSettlements();
+  const [usage] = await db.select().from(s.usageRecords).where(eq(s.usageRecords.userId, user.id));
+  assert.equal(usage!.status, 'success');
+  assert.equal(usage!.creditsConsumed, 5);
+  assert.equal(usage!.upstreamCostCredits, 2);
+  assert.equal(usage!.modelId, member.id);
+  assert.equal(usage!.providerId, provider.id);
+  assert.equal(usage!.poolId, pool.id);
+});
+
+test('Phase2: pool failover moves to another member and writes served model, provider and pool', async () => {
+  const hits: string[] = [];
+  const upstream = await startMockUpstream(async (req, res) => {
+    const prefix = new URL(req.url ?? '/', 'http://mock').pathname.split('/')[1] ?? 'a';
+    hits.push(prefix);
+    if (hits.length === 1) {
+      res.writeHead(500, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'mock upstream' }));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(okCompletionBody('pool-fallback')));
+  });
+  const providerA = await mkProvider(`${upstream.baseUrl}/a`);
+  const providerB = await mkProvider(`${upstream.baseUrl}/b`);
+  const pool = await mkModelPool();
+  const modelA = await mkModel(providerA.id, { poolId: pool.id, cost: 200_000 });
+  const modelB = await mkModel(providerB.id, { poolId: pool.id, cost: 200_000 });
+  await mkPool(modelA.id, providerA.id, { providerModelId: 'up/a', priority: 1 });
+  await mkPool(modelB.id, providerB.id, { providerModelId: 'up/b', priority: 1 });
+  const { user, rawKey } = await mkUser(1_000_000);
+
+  await withUpstream(upstream, async () => {
+    const res = await chat(rawKey, { model: pool.slug, messages: userMsg });
+    assert.equal(res.status, 200);
+    assert.match(await res.text(), /pool-fallback/);
+  });
+
+  assert.equal(hits.length, 2, 'the failed member is followed by the other member');
+  const firstWasA = hits[0] === 'a';
+  const servedProvider = firstWasA ? providerB : providerA;
+  const servedModel = firstWasA ? modelB : modelA;
+  await drainSettlements();
+  const [usage] = await db.select().from(s.usageRecords).where(eq(s.usageRecords.userId, user.id));
+  assert.equal(usage!.status, 'success');
+  assert.equal(usage!.creditsConsumed, 5, 'pool price is used for settlement');
+  assert.equal(usage!.modelId, servedModel.id);
+  assert.equal(usage!.providerId, servedProvider.id);
+  assert.equal(usage!.poolId, pool.id);
+});
+
+test('Phase2: pool requests never dispatch speculatively', async () => {
+  let hits = 0;
+  const upstream = await startMockUpstream(async (_req, res) => {
+    hits += 1;
+    await serveMode(res, 'ok');
+  });
+  const provider = await mkProvider(upstream.baseUrl);
+  const pool = await mkModelPool();
+  const model = await mkModel(provider.id, { poolId: pool.id, cost: 200_000 });
+  await mkPool(model.id, provider.id, { providerModelId: 'up/pool-spec', priority: 1 });
+  const { user, rawKey } = await mkUser(1_000_000);
+
+  try {
+    const warm = await chat(rawKey, { model: model.publicModelId, messages: userMsg });
+    assert.equal(warm.status, 200);
+    await warm.text();
+    await drainSettlements();
+    await grantCredits({
+      userId: user.id,
+      amount: -(await getBalance(user.id)),
+      entryType: 'admin_adjustment',
+      reference: 'drain-pool-spec',
+    });
+    const before = hits;
+    const refused = await chat(rawKey, { model: pool.slug, messages: userMsg });
+    assert.equal(refused.status, 402);
+    assert.equal(hits, before, 'the pool request is refused before any upstream dispatch');
+  } finally {
+    await upstream.close().catch(() => {});
+  }
+});
+
+test('Phase2: model-bound unlimited pass cannot fund a pool request; a model-agnostic pack can', async () => {
+  let hits = 0;
+  const upstream = await startMockUpstream(async (_req, res) => {
+    hits += 1;
+    await serveMode(res, 'ok');
+  });
+  const provider = await mkProvider(upstream.baseUrl);
+  const pool = await mkModelPool();
+  const model = await mkModel(provider.id, { poolId: pool.id, cost: 200_000 });
+  await mkPool(model.id, provider.id, { providerModelId: 'up/pool-fund', priority: 1 });
+  const { user, rawKey } = await mkUser(0);
+  await grantEntitlement({
+    userId: user.id,
+    allowance: 1_000_000,
+    modelId: model.id,
+    durationHours: 24,
+    source: 'admin',
+    unlimited: true,
+  });
+
+  try {
+    const refused = await chat(rawKey, { model: pool.slug, messages: userMsg });
+    assert.equal(refused.status, 402);
+    assert.equal(hits, 0, 'the model-bound pass does not fund the pool');
+
+    await grantEntitlement({
+      userId: user.id,
+      allowance: 1_000_000,
+      modelId: null,
+      durationHours: 24,
+      source: 'admin',
+      unlimited: false,
+    });
+    const ok = await chat(rawKey, { model: pool.slug, messages: userMsg });
+    assert.equal(ok.status, 200);
+    await ok.text();
+    assert.equal(hits, 1);
+    await drainSettlements();
+    const [usage] = await db.select().from(s.usageRecords).where(eq(s.usageRecords.userId, user.id));
+    assert.equal(usage!.creditsConsumed, 5);
+    assert.equal(usage!.poolId, pool.id);
+  } finally {
+    await upstream.close().catch(() => {});
+  }
+});
+
+test('Phase2: image allowance raises the reservation and a vision member without allowance gets images stripped', async () => {
+  const seenBodies: string[] = [];
+  const upstream = await startMockUpstream(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    seenBodies.push(raw);
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(okCompletionBody('vision-ok')));
+  });
+  const provider = await mkProvider(upstream.baseUrl);
+  const allowedPool = await mkModelPool();
+  const allowedModel = await mkModel(provider.id, {
+    poolId: allowedPool.id,
+    cost: 200_000,
+    imageTokenAllowance: 5000,
+  });
+  await mkPool(allowedModel.id, provider.id, {
+    providerModelId: 'up/pool-vision-allowed',
+    priority: 1,
+    supportsVision: true,
+  });
+  const noAllowancePool = await mkModelPool();
+  const noAllowanceModel = await mkModel(provider.id, {
+    poolId: noAllowancePool.id,
+    cost: 200_000,
+    imageTokenAllowance: null,
+  });
+  await mkPool(noAllowanceModel.id, provider.id, {
+    providerModelId: 'up/pool-vision-none',
+    priority: 1,
+    supportsVision: true,
+  });
+  const { user: allowedUser, rawKey: allowedKey } = await mkUser(1_000_000);
+  const { user: textUser, rawKey: textKey } = await mkUser(1_000_000);
+  const imageMessages = [
+    {
+      role: 'user',
+      content: [
+        { type: 'text', text: 'describe' },
+        { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } },
+        { type: 'image_url', image_url: { url: 'data:image/png;base64,BBBB' } },
+      ],
+    },
+  ];
+
+  try {
+    const allowedRes = await chat(allowedKey, { model: allowedPool.slug, messages: imageMessages });
+    assert.equal(allowedRes.status, 200);
+    await allowedRes.text();
+    const textRes = await chat(textKey, { model: noAllowancePool.slug, messages: imageMessages });
+    assert.equal(textRes.status, 200);
+    const textBody = (await textRes.json()) as { choices: { message: { content: string } }[] };
+    assert.match(textBody.choices[0]!.message.content, /This model cannot see images/);
+    await drainSettlements();
+
+    assert.ok(seenBodies[0]!.includes('image_url'), 'the allowed vision member gets the images');
+    assert.ok(!seenBodies[1]!.includes('image_url'), 'the member without an allowance gets text-only notes');
+    const allowedReservations = await reservationsFor(allowedUser.id);
+    const textReservations = await reservationsFor(textUser.id);
+    assert.ok(
+      allowedReservations[0]!.estimatedCredits > textReservations[0]!.estimatedCredits + 5_000,
+      'the reservation includes image count * allowance',
+    );
+  } finally {
+    await upstream.close().catch(() => {});
+  }
+});
+
+test('Phase2: pool prompt too long is 400; a pool with no eligible member is 503 provider_not_configured', async () => {
+  let hits = 0;
+  const upstream = await startMockUpstream(async (_req, res) => {
+    hits += 1;
+    await serveMode(res, 'ok');
+  });
+  const provider = await mkProvider(upstream.baseUrl);
+  const tooLongPool = await mkModelPool();
+  const tooLongMember = await mkModel(provider.id, {
+    poolId: tooLongPool.id,
+    cost: 200_000,
+    contextLength: 1024,
+  });
+  await mkPool(tooLongMember.id, provider.id, { providerModelId: 'up/pool-long', priority: 1 });
+  const noCostPool = await mkModelPool();
+  const noCostMember = await mkModel(provider.id, { poolId: noCostPool.id, cost: null });
+  await mkPool(noCostMember.id, provider.id, { providerModelId: 'up/pool-nocost', priority: 1 });
+  const { rawKey } = await mkUser(1_000_000);
+
+  try {
+    const tooLongRes = await chat(rawKey, {
+      model: tooLongPool.slug,
+      messages: [{ role: 'user', content: 'a'.repeat(6000) }],
+    });
+    assert.equal(tooLongRes.status, 400);
+    const tooLongBody = (await tooLongRes.json()) as { error: { type: string; code: string; message: string } };
+    assert.equal(tooLongBody.error.type, 'invalid_request_error');
+    assert.equal(tooLongBody.error.code, 'prompt_too_long');
+    assert.match(tooLongBody.error.message, /too long/i);
+
+    const noCostRes = await chat(rawKey, { model: noCostPool.slug, messages: userMsg });
+    assert.equal(noCostRes.status, 503);
+    assert.equal(noCostRes.headers.get('retry-after'), null);
+    const noCostBody = (await noCostRes.json()) as { error: { type: string; code: string } };
+    assert.equal(noCostBody.error.type, 'server_error');
+    assert.equal(noCostBody.error.code, 'provider_not_configured');
+    assert.equal(hits, 0);
+  } finally {
+    await upstream.close().catch(() => {});
+  }
+});
+
+test('Phase2: refunded broken pool stream with known output still records upstream cost (charge 0)', async () => {
+  const hits: string[] = [];
+  const upstream = await startRoutedUpstream({ p: 'cut-mid-stream' }, hits);
+  const provider = await mkProvider(`${upstream.baseUrl}/p`);
+  const pool = await mkModelPool();
+  const member = await mkModel(provider.id, { poolId: pool.id, cost: 200_000 });
+  await mkPool(member.id, provider.id, { providerModelId: 'up/pool-break', priority: 1 });
+  const { user, rawKey } = await mkUser(1_000_000);
+  process.env.PARTIAL_BILLING_UPSTREAM_BREAK = 'refund';
+  try {
+    await withUpstream(upstream, async () => {
+      const res = await chat(rawKey, { model: pool.slug, stream: true, messages: userMsg });
+      assert.equal(res.status, 200);
+      await res.text();
+    });
+  } finally {
+    delete process.env.PARTIAL_BILLING_UPSTREAM_BREAK;
+  }
+
+  await drainSettlements();
+  const [usage] = await db.select().from(s.usageRecords).where(eq(s.usageRecords.userId, user.id));
+  assert.equal(usage!.status, 'error');
+  assert.equal(usage!.creditsConsumed, 0, 'refunded broken stream charges nothing');
+  assert.ok((usage!.upstreamCostCredits ?? 0) > 0, 'known output tokens still record upstream cost');
+  assert.equal(usage!.poolId, pool.id);
+  assert.equal(usage!.modelId, member.id);
+});
+
+test('Phase2: pool request through /v1/responses exposes served-model header and requested model', async () => {
+  const upstream = await startMockUpstream(async (_req, res) => {
+    await serveMode(res, 'ok', { content: 'resp-pool-ok' });
+  });
+  const provider = await mkProvider(upstream.baseUrl);
+  const pool = await mkModelPool();
+  const member = await mkModel(provider.id, { poolId: pool.id, cost: 200_000 });
+  await mkPool(member.id, provider.id, { providerModelId: 'up/pool-resp', priority: 1 });
+  const { user, rawKey } = await mkUser(1_000_000);
+
+  const res = await withUpstream(upstream, async () =>
+    responses(rawKey, { model: pool.slug, input: 'hi' }),
+  );
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('x-morphic-served-model'), member.publicModelId);
+  const body = (await res.json()) as { model: string };
+  assert.equal(body.model, pool.slug);
+  await drainSettlements();
+  const [usage] = await db.select().from(s.usageRecords).where(eq(s.usageRecords.userId, user.id));
+  assert.equal(usage!.poolId, pool.id);
+  assert.equal(usage!.modelId, member.id);
+});
+
+test('Phase2: /v1/models and /v1/models/:id list routable pools with type, pricing and smallest member context', async () => {
+  const upstream = await startMockUpstream(async (_req, res) => {
+    await serveMode(res, 'ok');
+  });
+  const provider = await mkProvider(upstream.baseUrl);
+  const pool = await mkModelPool({ inputCreditsPer1m: 1_500_000, outputCreditsPer1m: 2_500_000 });
+  const small = await mkModel(provider.id, { poolId: pool.id, cost: 200_000, contextLength: 4096 });
+  const large = await mkModel(provider.id, { poolId: pool.id, cost: 200_000, contextLength: 16384 });
+  await mkPool(small.id, provider.id, { providerModelId: 'up/models-small', priority: 1 });
+  await mkPool(large.id, provider.id, { providerModelId: 'up/models-large', priority: 1 });
+  const standalone = await mkModel(provider.id, { cost: 200_000 });
+  const { rawKey } = await mkUser(1_000_000);
+
+  try {
+    const res = await app.request('/v1/models', { headers: { Authorization: `Bearer ${rawKey}` } });
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as {
+      data: Array<{
+        id: string;
+        type: string;
+        pricing: { input_credits_per_1m: number; output_credits_per_1m: number };
+        context_length: number;
+      }>;
+    };
+    const poolEntry = body.data.find((entry) => entry.id === pool.slug);
+    assert.ok(poolEntry, 'pool slug is listed');
+    assert.equal(poolEntry.type, 'pool');
+    assert.deepEqual(poolEntry.pricing, { input_credits_per_1m: 1_500_000, output_credits_per_1m: 2_500_000 });
+    assert.equal(poolEntry.context_length, 4096, 'pool list context is the smallest eligible member');
+
+    const modelEntry = body.data.find((entry) => entry.id === standalone.publicModelId);
+    assert.ok(modelEntry, 'model is listed');
+    assert.equal(modelEntry.type, 'model');
+    assert.deepEqual(modelEntry.pricing, { input_credits_per_1m: 1_000_000, output_credits_per_1m: 1_000_000 });
+
+    const getRes = await app.request(`/v1/models/${pool.slug}`, { headers: { Authorization: `Bearer ${rawKey}` } });
+    assert.equal(getRes.status, 200);
+    const getBody = (await getRes.json()) as typeof poolEntry;
+    assert.equal(getBody.id, pool.slug);
+    assert.equal(getBody.type, 'pool');
+    assert.deepEqual(getBody.pricing, poolEntry.pricing);
+    assert.equal(getBody.context_length, 4096);
+  } finally {
+    await upstream.close().catch(() => {});
+  }
+});
+
+test('Phase2: pool tools request where every cost-eligible member lacks tools returns 400 unsupported_capability', async () => {
+  let hits = 0;
+  const upstream = await startMockUpstream(async (_req, res) => {
+    hits += 1;
+    await serveMode(res, 'ok');
+  });
+  const provider = await mkProvider(upstream.baseUrl);
+  const pool = await mkModelPool();
+  const member = await mkModel(provider.id, { poolId: pool.id, cost: 200_000 });
+  await mkPool(member.id, provider.id, {
+    providerModelId: 'up/pool-no-tools',
+    priority: 1,
+    supportsTools: false,
+  });
+  const { rawKey } = await mkUser(1_000_000);
+  const tools = [{ type: 'function', function: { name: 'read', parameters: { type: 'object', properties: {} } } }];
+
+  try {
+    const res = await chat(rawKey, { model: pool.slug, messages: userMsg, tools });
+    assert.equal(res.status, 400);
+    const body = (await res.json()) as { error: { type: string; code: string; message: string } };
+    assert.equal(body.error.type, 'invalid_request_error');
+    assert.equal(body.error.code, 'unsupported_capability');
+    assert.match(body.error.message, /does not support tools/);
+    assert.equal(hits, 0);
+  } finally {
+    await upstream.close().catch(() => {});
+  }
+});
+
+// ── Phase 3: cached input rate ────────────────────────────────────────────────
+
+function cachedCompletionBody(cachedTokens: number) {
+  return {
+    id: 'mock-cached',
+    object: 'chat.completion',
+    model: 'upstream/internal-model',
+    choices: [{ index: 0, message: { role: 'assistant', content: 'cached ok' }, finish_reason: 'stop' }],
+    usage: {
+      prompt_tokens: 100,
+      completion_tokens: 50,
+      total_tokens: 150,
+      prompt_tokens_details: { cached_tokens: cachedTokens },
+    },
+  };
+}
+
+test('Phase3: chat non-stream bills cached input at the cached rate, stores cached_tokens and uses cached upstream cost', async () => {
+  const upstream = await startMockUpstream(async (_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(cachedCompletionBody(80)));
+  });
+  const provider = await mkProvider(upstream.baseUrl);
+  // Sell: input 1M, cached 0.5M, output 1M. Cost: input/output 0.2M, cached 0.1M.
+  // 20 uncached input * 1M = 20; 80 cached * 0.5M = 40; 50 output * 1M = 50 -> charge 110.
+  // Upstream: 20*0.2M=4; 80*0.1M=8; 50*0.2M=10 -> 22.
+  const model = await mkModel(provider.id, {
+    cachedPrice: 500_000,
+    cost: 200_000,
+    providerCostCached: 100_000,
+  });
+  const { user, rawKey } = await mkUser();
+
+  await withUpstream(upstream, async () => {
+    const res = await chat(rawKey, { model: model.publicModelId, messages: userMsg });
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as {
+      usage?: { prompt_tokens_details?: { cached_tokens?: number } };
+    };
+    assert.equal(body.usage?.prompt_tokens_details?.cached_tokens, 80);
+  });
+
+  await drainSettlements();
+  const usage = await usageRow(user.id);
+  assert.equal(usage.promptTokens, 100);
+  assert.equal(usage.cachedTokens, 80);
+  assert.equal(usage.completionTokens, 50);
+  assert.equal(usage.creditsConsumed, 110);
+  assert.equal(usage.upstreamCostCredits, 22);
+});
+
+test('Phase3: chat stream bills cached input at the cached rate and stores cached_tokens', async () => {
+  const upstream = await startMockUpstream(async (_req, res) => {
+    openSse(res);
+    writeSse(res, contentChunk('cached stream'));
+    writeSse(res, {
+      choices: [],
+      usage: {
+        prompt_tokens: 100,
+        completion_tokens: 50,
+        prompt_tokens_details: { cached_tokens: 80 },
+      },
+    });
+    endSse(res);
+  });
+  const provider = await mkProvider(upstream.baseUrl);
+  const model = await mkModel(provider.id, {
+    cachedPrice: 500_000,
+    cost: 200_000,
+    providerCostCached: 100_000,
+  });
+  const { user, rawKey } = await mkUser();
+
+  await withUpstream(upstream, async () => {
+    const res = await chat(rawKey, {
+      model: model.publicModelId,
+      messages: userMsg,
+      stream: true,
+      stream_options: { include_usage: true },
+    });
+    assert.equal(res.status, 200);
+    await res.text();
+  });
+
+  await drainSettlements();
+  const usage = await usageRow(user.id);
+  assert.equal(usage.promptTokens, 100);
+  assert.equal(usage.cachedTokens, 80);
+  assert.equal(usage.completionTokens, 50);
+  assert.equal(usage.creditsConsumed, 110);
+  assert.equal(usage.upstreamCostCredits, 22);
+});
+
+test('Phase3: null cached sell rate bills exactly as today (one ceiling, two cached tokens case)', async () => {
+  const upstream = await startMockUpstream(async (_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(
+      JSON.stringify({
+        id: 'mock-null-cache',
+        object: 'chat.completion',
+        model: 'upstream/internal-model',
+        choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+        usage: {
+          prompt_tokens: 2,
+          completion_tokens: 0,
+          prompt_tokens_details: { cached_tokens: 1 },
+        },
+      }),
+    );
+  });
+  const provider = await mkProvider(upstream.baseUrl);
+  // Two ceilings add 1 here: ceil(1*1000001/1e6) + ceil(1*1000001/1e6) = 2 + 2 = 4,
+  // while one ceiling over 2 tokens is ceil(2.000002) = 3 (today's charge with null cached rate).
+  const model = await mkModel(provider.id, { inputPrice: 1_000_001, outputPrice: 1_000_000, cachedPrice: null });
+  const { user, rawKey } = await mkUser();
+
+  await withUpstream(upstream, async () => {
+    const res = await chat(rawKey, { model: model.publicModelId, messages: userMsg });
+    assert.equal(res.status, 200);
+    await res.text();
+  });
+
+  await drainSettlements();
+  const usage = await usageRow(user.id);
+  assert.equal(usage.cachedTokens, 1);
+  assert.equal(usage.creditsConsumed, 3);
+});
+
+test('Phase3: /v1/responses reports cached tokens from chat usage', async () => {
+  const upstream = await startMockUpstream(async (_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(cachedCompletionBody(80)));
+  });
+  const provider = await mkProvider(upstream.baseUrl);
+  const model = await mkModel(provider.id, {
+    cachedPrice: 500_000,
+    cost: 200_000,
+    providerCostCached: 100_000,
+  });
+  const { user, rawKey } = await mkUser();
+
+  await withUpstream(upstream, async () => {
+    const res = await responses(rawKey, { model: model.publicModelId, input: 'hi' });
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as {
+      usage?: {
+        input_tokens?: number;
+        input_tokens_details?: { cached_tokens?: number };
+        output_tokens?: number;
+      };
+    };
+    assert.equal(body.usage?.input_tokens, 100);
+    assert.equal(body.usage?.input_tokens_details?.cached_tokens, 80);
+    assert.equal(body.usage?.output_tokens, 50);
+  });
+
+  await drainSettlements();
+  const usage = await usageRow(user.id);
+  assert.equal(usage.cachedTokens, 80);
+  assert.equal(usage.creditsConsumed, 110);
+});
+
+
+// ── Phase 4: share cap and sticky routing ─────────────────────────────────────
+
+const requestWithHeaders = (
+  path: string,
+  key: string,
+  body: unknown,
+  extraHeaders: Record<string, string> = {},
+) =>
+  app.request(path, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${key}`,
+      'Content-Type': 'application/json',
+      ...extraHeaders,
+    },
+    body: JSON.stringify(body),
+  });
+
+test('Phase4: same X-Session-Id hits the same member on a second chat request', async () => {
+  const store = createMemoryPoolStateStore();
+  setPoolStateStoreForTests(store);
+  try {
+    const upstream = await startMockUpstream(async (_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(okCompletionBody('sticky-ok')));
+    });
+    const providerA = await mkProvider(`${upstream.baseUrl}/a`);
+    const providerB = await mkProvider(`${upstream.baseUrl}/b`);
+    const pool = await mkModelPool();
+    const modelA = await mkModel(providerA.id, { poolId: pool.id, cost: 200_000 });
+    const modelB = await mkModel(providerB.id, { poolId: pool.id, cost: 200_000 });
+    await mkPool(modelA.id, providerA.id, { providerModelId: 'up/p4-a', priority: 1 });
+    await mkPool(modelB.id, providerB.id, { providerModelId: 'up/p4-b', priority: 1 });
+    const { rawKey, apiKeyId } = await mkUser();
+    const sessionId = 'p4-session-sticky';
+    const originalRandom = Math.random;
+
+    try {
+      await withUpstream(upstream, async () => {
+        Math.random = () => 0;
+        const first = await requestWithHeaders(
+          '/v1/chat/completions',
+          rawKey,
+          { model: pool.slug, messages: userMsg },
+          { 'x-session-id': sessionId },
+        );
+        assert.equal(first.status, 200);
+        const firstServed = first.headers.get('x-morphic-served-model');
+        assert.ok(firstServed);
+        await first.text();
+        await drainSettlements();
+
+        Math.random = () => 0.99;
+        const second = await requestWithHeaders(
+          '/v1/chat/completions',
+          rawKey,
+          { model: pool.slug, messages: userMsg },
+          { 'x-session-id': sessionId },
+        );
+        assert.equal(second.status, 200);
+        assert.equal(second.headers.get('x-morphic-served-model'), firstServed);
+        await second.text();
+      });
+    } finally {
+      Math.random = originalRandom;
+    }
+
+    const stickyKey = buildPoolStickyKey({ poolId: pool.id, apiKeyId, sessionId })!;
+    const stored = await readStickyModel(stickyKey);
+    assert.ok(stored === modelA.id || stored === modelB.id);
+  } finally {
+    setPoolStateStoreForTests(null);
+  }
+});
+
+test('Phase4: failover rewrites sticky to the served member', async () => {
+  const store = createMemoryPoolStateStore();
+  setPoolStateStoreForTests(store);
+  try {
+    const upstream = await startMockUpstream(async (req, res) => {
+      const prefix = new URL(req.url ?? '/', 'http://mock').pathname.split('/')[1] ?? 'a';
+      if (prefix === 'a') {
+        res.writeHead(500, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'mock upstream' }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(okCompletionBody('failover-ok')));
+    });
+    const providerA = await mkProvider(`${upstream.baseUrl}/a`);
+    const providerB = await mkProvider(`${upstream.baseUrl}/b`);
+    const pool = await mkModelPool();
+    const modelA = await mkModel(providerA.id, { poolId: pool.id, cost: 200_000 });
+    const modelB = await mkModel(providerB.id, { poolId: pool.id, cost: 200_000 });
+    await mkPool(modelA.id, providerA.id, { providerModelId: 'up/p4-fa', priority: 1 });
+    await mkPool(modelB.id, providerB.id, { providerModelId: 'up/p4-fb', priority: 1 });
+    const { rawKey, apiKeyId } = await mkUser();
+    const sessionId = 'p4-session-failover';
+    const stickyKey = buildPoolStickyKey({ poolId: pool.id, apiKeyId, sessionId })!;
+    await writeStickyModel(stickyKey, modelA.id, 60);
+
+    await withUpstream(upstream, async () => {
+      const res = await requestWithHeaders(
+        '/v1/chat/completions',
+        rawKey,
+        { model: pool.slug, messages: userMsg },
+        { 'x-session-id': sessionId },
+      );
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get('x-morphic-served-model'), modelB.publicModelId);
+      await res.text();
+    });
+    await drainSettlements();
+    assert.equal(await readStickyModel(stickyKey), modelB.id);
+  } finally {
+    setPoolStateStoreForTests(null);
+  }
+});
+
+test('Phase4: X-Session-Id reaches the internal chat call through /v1/responses', async () => {
+  const store = createMemoryPoolStateStore();
+  setPoolStateStoreForTests(store);
+  try {
+    const upstream = await startMockUpstream(async (_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(okCompletionBody('responses-sticky')));
+    });
+    const providerA = await mkProvider(`${upstream.baseUrl}/a`);
+    const providerB = await mkProvider(`${upstream.baseUrl}/b`);
+    const pool = await mkModelPool();
+    const modelA = await mkModel(providerA.id, { poolId: pool.id, cost: 200_000 });
+    const modelB = await mkModel(providerB.id, { poolId: pool.id, cost: 200_000 });
+    await mkPool(modelA.id, providerA.id, { providerModelId: 'up/p4-ra', priority: 1 });
+    await mkPool(modelB.id, providerB.id, { providerModelId: 'up/p4-rb', priority: 1 });
+    const { rawKey, apiKeyId } = await mkUser();
+    const sessionId = 'p4-session-responses';
+    const sessionKey = buildPoolStickyKey({ poolId: pool.id, apiKeyId, sessionId })!;
+    const promptKey = buildPoolStickyKey({ poolId: pool.id, apiKeyId, systemText: '', userText: 'hi' })!;
+    const originalRandom = Math.random;
+
+    try {
+      await withUpstream(upstream, async () => {
+        Math.random = () => 0;
+        const direct = await requestWithHeaders(
+          '/v1/chat/completions',
+          rawKey,
+          { model: pool.slug, messages: [{ role: 'user', content: 'hi' }] },
+          { 'x-session-id': sessionId },
+        );
+        assert.equal(direct.status, 200);
+        const served = direct.headers.get('x-morphic-served-model');
+        assert.ok(served);
+        await direct.text();
+        await drainSettlements();
+
+        Math.random = () => 0.99;
+        const res = await requestWithHeaders(
+          '/v1/responses',
+          rawKey,
+          { model: pool.slug, input: 'hi' },
+          { 'x-session-id': sessionId },
+        );
+        assert.equal(res.status, 200);
+        assert.equal(res.headers.get('x-morphic-served-model'), served);
+        await res.text();
+        await drainSettlements();
+      });
+    } finally {
+      Math.random = originalRandom;
+    }
+
+    assert.ok(await readStickyModel(sessionKey));
+    assert.equal(await readStickyModel(promptKey), null, 'X-Session-Id must suppress the prompt-based sticky key');
+  } finally {
+    setPoolStateStoreForTests(null);
+  }
+});
+
+test('Phase4: share counters increment only on successful (or partial) serves', async () => {
+  const store = createMemoryPoolStateStore();
+  setPoolStateStoreForTests(store);
+  try {
+    let requests = 0;
+    const upstream = await startMockUpstream(async (_req, res) => {
+      requests += 1;
+      if (requests === 1) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(okCompletionBody('counted-ok')));
+        return;
+      }
+      res.writeHead(500, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'mock upstream' }));
+    });
+    const provider = await mkProvider(upstream.baseUrl);
+    const pool = await mkModelPool();
+    const model = await mkModel(provider.id, { poolId: pool.id, cost: 200_000 });
+    await mkPool(model.id, provider.id, { providerModelId: 'up/p4-count', priority: 1 });
+    const { rawKey } = await mkUser();
+
+    await withUpstream(upstream, async () => {
+      const ok = await chat(rawKey, { model: pool.slug, messages: userMsg });
+      assert.equal(ok.status, 200);
+      await ok.text();
+      await drainSettlements();
+      let counts = await readPoolShareCounts({
+        poolId: pool.id,
+        modelIds: [model.id],
+        shareWindowMinutes: pool.shareWindowMinutes,
+      });
+      assert.equal(counts.total, 1);
+      assert.equal(counts.byModel[model.id], 1);
+
+      const failed = await chat(rawKey, { model: pool.slug, messages: userMsg });
+      assert.notEqual(failed.status, 200);
+      await failed.text();
+      await drainSettlements();
+      counts = await readPoolShareCounts({
+        poolId: pool.id,
+        modelIds: [model.id],
+        shareWindowMinutes: pool.shareWindowMinutes,
+      });
+      assert.equal(counts.total, 1);
+      assert.equal(counts.byModel[model.id], 1);
+    });
+  } finally {
+    setPoolStateStoreForTests(null);
+  }
+});
+
+
+// ── Phase 5: reported charge equals stored credits_consumed ───────────────────
+
+const phase5SsePayloads = (text: string): Record<string, unknown>[] =>
+  text
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith('data:'))
+    .map((line) => line.slice('data:'.length).trim())
+    .filter((payload) => payload !== '' && payload !== '[DONE]')
+    .map((payload) => JSON.parse(payload) as Record<string, unknown>);
+
+const phase5CachedSse = async (_req: unknown, res: Parameters<Parameters<typeof startMockUpstream>[0]>[1]) => {
+  openSse(res);
+  writeSse(res, contentChunk('p5 cached stream'));
+  writeSse(res, {
+    choices: [],
+    usage: {
+      prompt_tokens: 100,
+      completion_tokens: 50,
+      prompt_tokens_details: { cached_tokens: 80 },
+    },
+  });
+  endSse(res);
+};
+
+test('Phase5: chat non-stream reports charge_credits and X-Morphic-Charge matching usage_records (model, pool, cached, unlimited)', async () => {
+  const upstream = await startMockUpstream(async (_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(cachedCompletionBody(80)));
+  });
+  const provider = await mkProvider(upstream.baseUrl);
+  const cachedModel = await mkModel(provider.id, {
+    cachedPrice: 500_000,
+    cost: 200_000,
+    providerCostCached: 100_000,
+  });
+  const pool = await mkModelPool({
+    inputCreditsPer1m: 1_000_000,
+    outputCreditsPer1m: 1_000_000,
+    cachedInputCreditsPer1m: 500_000,
+  });
+  const poolProvider = await mkProvider(upstream.baseUrl);
+  const member = await mkModel(poolProvider.id, {
+    poolId: pool.id,
+    cost: 200_000,
+    providerCostCached: 100_000,
+  });
+  await mkPool(member.id, poolProvider.id, { providerModelId: 'up/p5-chat-ns', priority: 1 });
+  const unlimitedProvider = await mkProvider(upstream.baseUrl);
+  const unlimitedModel = await mkModel(unlimitedProvider.id, { cachedPrice: 500_000 });
+
+  try {
+    await withUpstream(upstream, async () => {
+      const cases: Array<{
+        label: string;
+        requestedModel: string;
+        expected: number;
+        unlimited?: boolean;
+        poolId?: string;
+      }> = [
+        { label: 'model cached', requestedModel: cachedModel.publicModelId, expected: 110 },
+        { label: 'pool cached', requestedModel: pool.slug, expected: 110, poolId: pool.id },
+        { label: 'unlimited pass', requestedModel: unlimitedModel.publicModelId, expected: 0, unlimited: true },
+      ];
+      for (const item of cases) {
+        const { user, rawKey } = await mkUser(item.unlimited ? 0 : 1_000_000);
+        if (item.unlimited) {
+          await grantEntitlement({
+            userId: user.id,
+            allowance: 1_000_000,
+            modelId: unlimitedModel.id,
+            durationHours: 24,
+            source: 'admin',
+            unlimited: true,
+          });
+        }
+        const res = await chat(rawKey, { model: item.requestedModel, messages: userMsg });
+        assert.equal(res.status, 200, item.label);
+        const body = (await res.json()) as { usage?: { charge_credits?: number } };
+        const charge = body.usage?.charge_credits;
+        assert.equal(typeof charge, 'number', `${item.label}: usage.charge_credits`);
+        assert.equal(charge, item.expected, item.label);
+        assert.equal(res.headers.get('x-morphic-charge'), String(charge), `${item.label}: header`);
+        await drainSettlements();
+        const usage = await usageRow(user.id);
+        assert.equal(usage.creditsConsumed, charge, `${item.label}: reported equals stored`);
+        if (item.poolId) assert.equal(usage.poolId, item.poolId);
+      }
+    });
+  } finally {
+    await upstream.close().catch(() => {});
+  }
+});
+
+test('Phase5: chat non-stream without upstream usage attaches usage with finalize counts and charge', async () => {
+  const upstream = await startMockUpstream(async (_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(
+      JSON.stringify({
+        id: 'p5-no-usage',
+        object: 'chat.completion',
+        model: 'upstream/internal-model',
+        choices: [{ index: 0, message: { role: 'assistant', content: 'no usage body' }, finish_reason: 'stop' }],
+      }),
+    );
+  });
+  const provider = await mkProvider(upstream.baseUrl);
+  const model = await mkModel(provider.id);
+  try {
+    await withUpstream(upstream, async () => {
+      const { user, rawKey } = await mkUser(1_000_000);
+      const res = await chat(rawKey, { model: model.publicModelId, messages: userMsg });
+      assert.equal(res.status, 200);
+      const body = (await res.json()) as {
+        usage?: {
+          prompt_tokens?: number;
+          completion_tokens?: number;
+          total_tokens?: number;
+          charge_credits?: number;
+        };
+      };
+      assert.ok(body.usage, 'synthetic usage attached');
+      await drainSettlements();
+      const usage = await usageRow(user.id);
+      assert.equal(body.usage.prompt_tokens, usage.promptTokens);
+      assert.equal(body.usage.completion_tokens, usage.completionTokens);
+      assert.equal(body.usage.total_tokens, usage.promptTokens + usage.completionTokens);
+      assert.equal(body.usage.charge_credits, usage.creditsConsumed);
+      assert.equal(res.headers.get('x-morphic-charge'), String(usage.creditsConsumed));
+    });
+  } finally {
+    await upstream.close().catch(() => {});
+  }
+});
+
+test('Phase5: chat stream with include_usage emits charge before [DONE] for model/pool/cached/unlimited', async () => {
+  const upstream = await startMockUpstream(phase5CachedSse);
+  const provider = await mkProvider(upstream.baseUrl);
+  const cachedModel = await mkModel(provider.id, {
+    cachedPrice: 500_000,
+    cost: 200_000,
+    providerCostCached: 100_000,
+  });
+  const pool = await mkModelPool({
+    inputCreditsPer1m: 1_000_000,
+    outputCreditsPer1m: 1_000_000,
+    cachedInputCreditsPer1m: 500_000,
+  });
+  const poolProvider = await mkProvider(upstream.baseUrl);
+  const member = await mkModel(poolProvider.id, {
+    poolId: pool.id,
+    cost: 200_000,
+    providerCostCached: 100_000,
+  });
+  await mkPool(member.id, poolProvider.id, { providerModelId: 'up/p5-chat-stream', priority: 1 });
+  const unlimitedProvider = await mkProvider(upstream.baseUrl);
+  const unlimitedModel = await mkModel(unlimitedProvider.id, { cachedPrice: 500_000 });
+
+  try {
+    await withUpstream(upstream, async () => {
+      const cases: Array<{
+        label: string;
+        requestedModel: string;
+        expected: number;
+        unlimited?: boolean;
+        poolId?: string;
+      }> = [
+        { label: 'model cached', requestedModel: cachedModel.publicModelId, expected: 110 },
+        { label: 'pool cached', requestedModel: pool.slug, expected: 110, poolId: pool.id },
+        { label: 'unlimited pass', requestedModel: unlimitedModel.publicModelId, expected: 0, unlimited: true },
+      ];
+      for (const item of cases) {
+        const { user, rawKey } = await mkUser(item.unlimited ? 0 : 1_000_000);
+        if (item.unlimited) {
+          await grantEntitlement({
+            userId: user.id,
+            allowance: 1_000_000,
+            modelId: unlimitedModel.id,
+            durationHours: 24,
+            source: 'admin',
+            unlimited: true,
+          });
+        }
+        const res = await chat(rawKey, {
+          model: item.requestedModel,
+          messages: userMsg,
+          stream: true,
+          stream_options: { include_usage: true },
+        });
+        assert.equal(res.status, 200, item.label);
+        assert.equal(res.headers.get('x-morphic-charge'), null, `${item.label}: stream has no charge header`);
+        const text = await res.text();
+        const payloads = phase5SsePayloads(text);
+        const usagePayload = [...payloads]
+          .reverse()
+          .find((payload) => typeof payload.usage === 'object' && payload.usage !== null) as
+          | { usage?: { charge_credits?: number } }
+          | undefined;
+        assert.ok(usagePayload, `${item.label}: final usage chunk present`);
+        assert.equal(usagePayload!.usage?.charge_credits, item.expected, item.label);
+        assert.ok(
+          text.indexOf('"charge_credits"') < text.lastIndexOf('data: [DONE]'),
+          `${item.label}: charge emitted before [DONE]`,
+        );
+        await drainSettlements();
+        const usage = await usageRow(user.id);
+        assert.equal(usage.creditsConsumed, usagePayload!.usage?.charge_credits, `${item.label}: reported equals stored`);
+        if (item.poolId) assert.equal(usage.poolId, item.poolId);
+      }
+    });
+  } finally {
+    await upstream.close().catch(() => {});
+  }
+});
+
+test('Phase5: chat stream without include_usage keeps no usage chunk or charge field', async () => {
+  const upstream = await startMockUpstream(phase5CachedSse);
+  const provider = await mkProvider(upstream.baseUrl);
+  const model = await mkModel(provider.id, {
+    cachedPrice: 500_000,
+    cost: 200_000,
+    providerCostCached: 100_000,
+  });
+  try {
+    await withUpstream(upstream, async () => {
+      const { user, rawKey } = await mkUser(1_000_000);
+      const res = await chat(rawKey, {
+        model: model.publicModelId,
+        messages: userMsg,
+        stream: true,
+      });
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get('x-morphic-charge'), null);
+      const text = await res.text();
+      assert.doesNotMatch(text, /charge_credits/);
+      assert.doesNotMatch(text, /"usage"/);
+      assert.match(text, /data: \[DONE\]/);
+      await drainSettlements();
+      const usage = await usageRow(user.id);
+      assert.equal(usage.creditsConsumed, 110);
+    });
+  } finally {
+    await upstream.close().catch(() => {});
+  }
+});
+
+test('Phase5: chat stream broken after usage arrives does not emit the held usage chunk', async () => {
+  const previousRefund = process.env.PARTIAL_BILLING_UPSTREAM_BREAK;
+  process.env.PARTIAL_BILLING_UPSTREAM_BREAK = 'refund';
+  const upstream = await startMockUpstream(async (_req, res) => {
+    openSse(res);
+    writeSse(res, contentChunk('partial output'));
+    writeSse(res, { choices: [], usage: { prompt_tokens: 100, completion_tokens: 50 } });
+    await delay(20);
+    if (!res.destroyed) res.destroy();
+  });
+  const provider = await mkProvider(upstream.baseUrl);
+  const model = await mkModel(provider.id);
+  try {
+    await withUpstream(upstream, async () => {
+      const { user, rawKey } = await mkUser(1_000_000);
+      const res = await chat(rawKey, {
+        model: model.publicModelId,
+        messages: userMsg,
+        stream: true,
+        stream_options: { include_usage: true },
+      });
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get('x-morphic-charge'), null);
+      const text = await res.text();
+      assert.doesNotMatch(text, /charge_credits/, 'held usage chunk not emitted on broken stream');
+      assert.doesNotMatch(text, /"usage"/);
+      assert.match(text, /data: \[DONE\]/);
+      await drainSettlements();
+      const usage = await usageRow(user.id);
+      assert.equal(usage.status, 'error');
+      assert.equal(usage.creditsConsumed, 0);
+    });
+  } finally {
+    if (previousRefund === undefined) delete process.env.PARTIAL_BILLING_UPSTREAM_BREAK;
+    else process.env.PARTIAL_BILLING_UPSTREAM_BREAK = previousRefund;
+    await upstream.close().catch(() => {});
+  }
+});
+
+test('Phase5: Responses non-stream reports usage.charge_credits and X-Morphic-Charge matching usage_records', async () => {
+  const upstream = await startMockUpstream(async (_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(cachedCompletionBody(80)));
+  });
+  const provider = await mkProvider(upstream.baseUrl);
+  const cachedModel = await mkModel(provider.id, {
+    cachedPrice: 500_000,
+    cost: 200_000,
+    providerCostCached: 100_000,
+  });
+  const pool = await mkModelPool({
+    inputCreditsPer1m: 1_000_000,
+    outputCreditsPer1m: 1_000_000,
+    cachedInputCreditsPer1m: 500_000,
+  });
+  const poolProvider = await mkProvider(upstream.baseUrl);
+  const member = await mkModel(poolProvider.id, {
+    poolId: pool.id,
+    cost: 200_000,
+    providerCostCached: 100_000,
+  });
+  await mkPool(member.id, poolProvider.id, { providerModelId: 'up/p5-responses-ns', priority: 1 });
+  const unlimitedProvider = await mkProvider(upstream.baseUrl);
+  const unlimitedModel = await mkModel(unlimitedProvider.id, { cachedPrice: 500_000 });
+
+  try {
+    await withUpstream(upstream, async () => {
+      const cases: Array<{
+        label: string;
+        requestedModel: string;
+        expected: number;
+        unlimited?: boolean;
+        poolId?: string;
+      }> = [
+        { label: 'model cached', requestedModel: cachedModel.publicModelId, expected: 110 },
+        { label: 'pool cached', requestedModel: pool.slug, expected: 110, poolId: pool.id },
+        { label: 'unlimited pass', requestedModel: unlimitedModel.publicModelId, expected: 0, unlimited: true },
+      ];
+      for (const item of cases) {
+        const { user, rawKey } = await mkUser(item.unlimited ? 0 : 1_000_000);
+        if (item.unlimited) {
+          await grantEntitlement({
+            userId: user.id,
+            allowance: 1_000_000,
+            modelId: unlimitedModel.id,
+            durationHours: 24,
+            source: 'admin',
+            unlimited: true,
+          });
+        }
+        const res = await responses(rawKey, { model: item.requestedModel, input: 'hi' });
+        assert.equal(res.status, 200, item.label);
+        const body = (await res.json()) as { usage?: { charge_credits?: number } };
+        const charge = body.usage?.charge_credits;
+        assert.equal(charge, item.expected, item.label);
+        assert.equal(res.headers.get('x-morphic-charge'), String(charge), `${item.label}: header`);
+        await drainSettlements();
+        const usage = await usageRow(user.id);
+        assert.equal(usage.creditsConsumed, charge, `${item.label}: reported equals stored`);
+        if (item.poolId) assert.equal(usage.poolId, item.poolId);
+      }
+    });
+  } finally {
+    await upstream.close().catch(() => {});
+  }
+});
+
+test('Phase5: Responses stream reports response.completed usage.charge_credits matching usage_records', async () => {
+  const upstream = await startMockUpstream(phase5CachedSse);
+  const provider = await mkProvider(upstream.baseUrl);
+  const cachedModel = await mkModel(provider.id, {
+    cachedPrice: 500_000,
+    cost: 200_000,
+    providerCostCached: 100_000,
+  });
+  const pool = await mkModelPool({
+    inputCreditsPer1m: 1_000_000,
+    outputCreditsPer1m: 1_000_000,
+    cachedInputCreditsPer1m: 500_000,
+  });
+  const poolProvider = await mkProvider(upstream.baseUrl);
+  const member = await mkModel(poolProvider.id, {
+    poolId: pool.id,
+    cost: 200_000,
+    providerCostCached: 100_000,
+  });
+  await mkPool(member.id, poolProvider.id, { providerModelId: 'up/p5-responses-stream', priority: 1 });
+  const unlimitedProvider = await mkProvider(upstream.baseUrl);
+  const unlimitedModel = await mkModel(unlimitedProvider.id, { cachedPrice: 500_000 });
+
+  try {
+    await withUpstream(upstream, async () => {
+      const cases: Array<{
+        label: string;
+        requestedModel: string;
+        expected: number;
+        unlimited?: boolean;
+        poolId?: string;
+      }> = [
+        { label: 'model cached', requestedModel: cachedModel.publicModelId, expected: 110 },
+        { label: 'pool cached', requestedModel: pool.slug, expected: 110, poolId: pool.id },
+        { label: 'unlimited pass', requestedModel: unlimitedModel.publicModelId, expected: 0, unlimited: true },
+      ];
+      for (const item of cases) {
+        const { user, rawKey } = await mkUser(item.unlimited ? 0 : 1_000_000);
+        if (item.unlimited) {
+          await grantEntitlement({
+            userId: user.id,
+            allowance: 1_000_000,
+            modelId: unlimitedModel.id,
+            durationHours: 24,
+            source: 'admin',
+            unlimited: true,
+          });
+        }
+        const res = await responses(rawKey, { model: item.requestedModel, input: 'hi', stream: true });
+        assert.equal(res.status, 200, item.label);
+        assert.equal(res.headers.get('x-morphic-charge'), null, `${item.label}: stream has no charge header`);
+        const text = await res.text();
+        const payloads = phase5SsePayloads(text);
+        const completed = payloads.find((payload) => payload.type === 'response.completed') as
+          | { response?: { usage?: { charge_credits?: number } } }
+          | undefined;
+        assert.ok(completed, `${item.label}: response.completed present`);
+        const charge = completed!.response?.usage?.charge_credits;
+        assert.equal(charge, item.expected, item.label);
+        await drainSettlements();
+        const usage = await usageRow(user.id);
+        assert.equal(usage.creditsConsumed, charge, `${item.label}: reported equals stored`);
+        if (item.poolId) assert.equal(usage.poolId, item.poolId);
+      }
+    });
+  } finally {
+    await upstream.close().catch(() => {});
+  }
+});
+
+
+test('Phase5 fix: client disconnect while awaiting estimateCharge finalizes partial/client_disconnected', async () => {
+  const previousSpeculative = process.env.SPECULATIVE_DISPATCH;
+  process.env.SPECULATIVE_DISPATCH = 'true';
+  let upstreamCalls = 0;
+  let markUpstreamDone!: () => void;
+  const upstreamFinished = new Promise<void>((resolve) => {
+    markUpstreamDone = resolve;
+  });
+  const upstream = await startMockUpstream(async (_req, res) => {
+    upstreamCalls += 1;
+    if (upstreamCalls === 1) {
+      await serveMode(res, 'ok');
+      return;
+    }
+    openSse(res);
+    writeSse(res, contentChunk('speculative completed output'));
+    writeSse(res, {
+      choices: [],
+      usage: { prompt_tokens: 100, completion_tokens: 50 },
+    });
+    endSse(res);
+    markUpstreamDone();
+  });
+  const provider = await mkProvider(upstream.baseUrl);
+  const model = await mkModel(provider.id);
+  const { user, rawKey } = await mkUser(1_000_000);
+  let releaseBalance: () => void = () => {};
+  let markBalanceLocked!: () => void;
+  const balanceLocked = new Promise<void>((resolve) => {
+    markBalanceLocked = resolve;
+  });
+  const balanceReleased = new Promise<void>((resolve) => {
+    releaseBalance = resolve;
+  });
+  let lockTransaction: Promise<unknown> | null = null;
+  const ac = new AbortController();
+
+  try {
+    await withUpstream(upstream, async () => {
+      const warm = await chat(rawKey, { model: model.publicModelId, messages: userMsg, max_tokens: 5 });
+      assert.equal(warm.status, 200);
+      await warm.text();
+      await drainSettlements();
+
+      lockTransaction = db.transaction(async (tx) => {
+        await tx.select({ userId: s.balances.userId }).from(s.balances).where(eq(s.balances.userId, user.id)).for('update');
+        markBalanceLocked();
+        await balanceReleased;
+      });
+      await balanceLocked;
+
+      const pendingResponse = chat(
+        rawKey,
+        {
+          model: model.publicModelId,
+          messages: userMsg,
+          max_tokens: 100,
+          stream: true,
+          stream_options: { include_usage: true },
+        },
+        ac.signal,
+      );
+      const response = await pendingResponse;
+      assert.equal(response.status, 200);
+      const requestId = response.headers.get('x-request-id');
+      assert.ok(requestId);
+      const reader = response.body!.getReader();
+      const decoder = new TextDecoder();
+      const first = await reader.read();
+      assert.equal(first.done, false);
+      assert.match(decoder.decode(first.value), /speculative completed output/);
+
+      await upstreamFinished;
+      // Give the handler time to finish the upstream read loop/status and block in estimateCharge on reservationP.
+      await delay(100);
+      ac.abort();
+      await reader.cancel().catch(() => {});
+      releaseBalance();
+      await lockTransaction;
+      await drainSettlements();
+
+      const logs = await requestLogsFor(user.id, 2);
+      const log = logs.find((row) => row.requestId === requestId);
+      assert.ok(log, 'speculative request log written');
+      assert.equal(log!.status, 'partial');
+      assert.equal(log!.errorType, 'client_disconnected');
+      const usageRows = await db.select().from(s.usageRecords).where(eq(s.usageRecords.userId, user.id));
+      const usage = usageRows.find((row) => row.requestId === requestId);
+      assert.ok(usage, 'speculative usage row written');
+      assert.equal(usage!.status, 'partial');
+    });
+  } finally {
+    if (lockTransaction) {
+      releaseBalance();
+      await lockTransaction;
+    }
+    if (previousSpeculative === undefined) delete process.env.SPECULATIVE_DISPATCH;
+    else process.env.SPECULATIVE_DISPATCH = previousSpeculative;
+    await upstream.close().catch(() => {});
+  }
 });

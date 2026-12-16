@@ -52,11 +52,11 @@ All API errors follow a consistent JSON structure.
 
 ### HTTP Status Codes
 * **200/201**: Success
-* **400**: Bad Request (e.g., Invalid JSON, missing parameters)
+* **400**: Bad Request (e.g., Invalid JSON, missing parameters, unsupported capability, or the prompt is too long for every member of a pool)
 * **401**: Unauthorized (Missing, expired, or invalid credentials)
 * **402**: Payment Required (Insufficient credits)
 * **429**: Too Many Requests (Rate limit or concurrency limit exceeded)
-* **503**: The model is temporarily unavailable, or took too long. Safe to retry. Inference endpoints do not use 502 or 504.
+* **503**: The model is temporarily unavailable, or took too long. Safe to retry. Inference endpoints do not use 502 or 504. A pool with no eligible member returns `503` with code `provider_not_configured` and no `Retry-After`.
 
 An image sent to a model that cannot read images does not fail the request. The model receives a note in place of the image, and when the image was just sent the answer starts with `⚠️ This model cannot see images, so this answer is based on your text only.` Anything the model says about the image is a guess.
 
@@ -107,7 +107,28 @@ Creates a model response for the given chat conversation.
 Returns a standard OpenAI chat completion response object.
 
 **Special Headers**
-If the model requested is deprecated and redirected to a newer model, the API will include an `X-Morphic-Warning` header in the response.
+Every successful completion (stream and non-stream, including `/v1/messages` and `/v1/responses`) includes `X-Morphic-Served-Model: <servedPublicModelId>`. For a pool-slug request this is the member model that served it; the response `model` field remains what the client sent. If the model requested is deprecated and redirected to a newer model, the API also includes an `X-Morphic-Warning` header in the response. Non-stream successful completions also include `X-Morphic-Charge: <credits>` (see **Response charge** below); stream responses do not send this header because headers start before billing counts are final.
+
+Pool slugs (case-insensitive, matching `normalizeModelId`) are accepted in `model` when no model has that exact public id. Pool requests are served by the pool's member models at the pool price, may fail over to another member before the first byte, and never dispatch speculatively. A prompt longer than every eligible member's context returns `400 invalid_request_error` with code `prompt_too_long` and a clear message. A pool with no eligible member returns `503 provider_not_configured` without `Retry-After`.
+
+Optional `X-Session-Id` header enables sticky pool routing: requests with the same header value for the same pool and API key prefer the same member model (sticky state expires after the pool's `sticky_ttl_seconds`; failover rewrites it to the member that served). Without the header, the pool hashes a bounded system + first-user text prompt. Share caps (`pool_max_share_bps` per member with `share_window_minutes`/`share_min_sample`) may move a member to overflow after enough served requests; they never exclude it. `X-Session-Id` is also forwarded through `/v1/responses` and allowed by CORS.
+
+#### Cached input tokens
+
+Provider-reported cached input tokens (`usage.prompt_tokens_details.cached_tokens`, a non-negative integer; otherwise 0) are billed separately from uncached input. Uncached prompt tokens use the input rate and cached tokens use the cached input rate; when no cached rate is configured (null) or it equals the input rate, the whole prompt is billed with one rounding ceiling exactly as before. The gateway clamps cached tokens to the prompt range, stores `usage_records.cached_tokens`, and computes recorded upstream cost with the cached upstream cost when configured. Reservations still assume no cache (a safe upper bound).
+
+OpenAI-compatible responses preserve `prompt_tokens_details.cached_tokens` when usage is returned, and `/v1/responses` reports it in `usage.input_tokens_details.cached_tokens`. On `/v1/messages`, Anthropic clients receive `input_tokens = max(0, prompt − cached)` and `cache_read_input_tokens = cached` when non-zero; streaming reports `cache_read_input_tokens` on the final `message_delta` (after `message_start`, which is sent before upstream usage arrives). Admin model/pool/entry forms configure cached prices and upstream costs, `/admin/pools` and `pnpm db:pool-report` show cached price, cost, margin and cached-limit flags, and a rate change rescales stored cached upstream costs too.
+
+#### Response charge
+
+Every successful completion reports how many **credits** it was charged, equal to `usage_records.credits_consumed` for that request. The same value is calculated for model and pool requests with one shared pure billing function (uncached input at the input rate, cached input at the cached rate, output at the output rate, clamped to the reservation estimate), so the reported number and the stored usage record cannot diverge. Unlimited passes report `0`; error/refunded rows also report `0`.
+
+* **`/v1/chat/completions` (non-stream):** `usage.charge_credits` in the response body and `X-Morphic-Charge: <credits>` in the response headers. If the upstream omitted `usage`, the gateway still attaches `usage` with `prompt_tokens`, `completion_tokens`, `total_tokens` and `charge_credits` using the same counts it settles.
+* **`/v1/chat/completions` (stream):** only when the request set `stream_options.include_usage: true`, the final usage chunk (`choices: []`) contains `usage.charge_credits`. The usage chunk is emitted after the upstream stream completes normally and before `data: [DONE]`; if the stream breaks, the usage chunk is not emitted. When the client did not request usage, no usage chunk and no charge field are sent.
+* **`/v1/responses`:** non-stream responses include `usage.charge_credits` and the `X-Morphic-Charge` header; streamed `response.completed` (or terminal response) events include `usage.charge_credits` inside the converted `usage` object. A broken/refunded stream emits `response.failed` without a misleading charge value.
+* **`/v1/messages` (Anthropic):** non-stream responses include `usage.charge_credits` inside the Anthropic `usage` object and the `X-Morphic-Charge` header; streamed responses include `usage.charge_credits` on the final `message_delta` event. Broken/refunded streams emit an error event instead of a `message_delta`, so no misleading charge is sent.
+
+`X-Morphic-Charge` is exposed by CORS and passed through `/v1/responses` on non-stream responses only. Values are in credits (the same unit as balance, usage records and model pricing), not Rupiah; converting credits to Rupiah is not promised by the API and callers should not treat the field as a fixed currency quote.
 
 #### Tool Calling & Agentic Clients (OpenCode, Cline, Cursor, Continue)
 Morphic Gateway fully supports OpenAI tool calling and agentic workflows. When an assistant turn contains only tool calls, `"content": null` is accepted, and all tool calling fields (`tool_calls`, `tool_call_id`) are preserved intact when forwarded to the upstream provider:
@@ -163,14 +184,37 @@ Lists the currently available models, and provides basic information about each 
       "context_length": 32768,
       "capabilities": [],
       "status": "active",
-      "replacement_model_alias": null
+      "replacement_model_alias": null,
+      "type": "model",
+      "pricing": {
+        "input_credits_per_1m": 1000000,
+        "output_credits_per_1m": 1000000
+      }
+    },
+    {
+      "id": "fast-chat",
+      "object": "model",
+      "created": 0,
+      "owned_by": "morphic",
+      "display_name": "Fast chat",
+      "context_length": 32768,
+      "capabilities": ["chat"],
+      "status": "active",
+      "replacement_model_alias": null,
+      "type": "pool",
+      "pricing": {
+        "input_credits_per_1m": 1000000,
+        "output_credits_per_1m": 2000000
+      }
     }
   ]
 }
 ```
 
+`pricing` is the sell price in credits per 1M tokens. Model entries have `type: "model"`; routable active pools have `type: "pool"`, pool pricing and the smallest eligible member context length.
+
 ### Retrieve Model
-Retrieves a model instance, providing basic information about the model.
+Retrieves a model instance, providing basic information about the model or a routable pool slug.
 
 * **URL**: `/v1/models/:id`
 * **Method**: `GET`

@@ -37,3 +37,15 @@ export function lastMessageHasImage(body: Body): boolean {
     .at(-1);
   return isObject(last) && last.role === 'user' && hasImage(last);
 }
+
+/** Count every image part across all messages, using the same image shape as stripImages. */
+export function countImages(body: Body): number {
+  let count = 0;
+  for (const message of messagesOf(body)) {
+    if (!isObject(message) || !Array.isArray(message.content)) continue;
+    for (const part of message.content) {
+      if (isImage(part)) count += 1;
+    }
+  }
+  return count;
+}

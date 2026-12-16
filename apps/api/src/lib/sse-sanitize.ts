@@ -26,6 +26,14 @@ export interface SseSanitizerOptions {
   clientWantsUsage: boolean;
   /** Called with the parsed original chunk before it is rewritten or dropped (billing). */
   onChunk?: (chunk: Chunk) => void;
+  /**
+   * When true with `clientWantsUsage`, usage-bearing chunks are withheld from the
+   * forwarded output (sanitized copy passed to `onDeferredUsage`) and `[DONE]` is
+   * left for the caller to emit after the final usage chunk.
+   */
+  deferUsage?: boolean;
+  /** Receives the rewritten chunk that carried non-null usage when `deferUsage` is true. */
+  onDeferredUsage?: (chunk: Chunk) => void;
   /** Called when a line or buffer is dropped (observability/tests). */
   onDrop?: (reason: DropReason, line: string) => void;
 }
@@ -52,7 +60,7 @@ function isEmptyChoices(choices: unknown): boolean {
 }
 
 export function createSseSanitizer(opts: SseSanitizerOptions): SseSanitizer {
-  const { publicModel, clientWantsUsage, onChunk, onDrop } = opts;
+  const { publicModel, clientWantsUsage, onChunk, onDrop, deferUsage, onDeferredUsage } = opts;
   let buffer = '';
 
   const processLine = (rawLine: string): string => {
@@ -67,7 +75,9 @@ export function createSseSanitizer(opts: SseSanitizerOptions): SseSanitizer {
 
     const payload = match[1]!.trim();
     if (payload === '') return '';
-    if (payload === '[DONE]') return 'data: [DONE]\n';
+    if (payload === '[DONE]') {
+      return deferUsage && clientWantsUsage ? '' : 'data: [DONE]\n';
+    }
 
     let parsed: unknown;
     try {
@@ -90,6 +100,16 @@ export function createSseSanitizer(opts: SseSanitizerOptions): SseSanitizer {
     onChunk?.(parsed);
 
     rewriteChunk(parsed, publicModel);
+
+    if (deferUsage && clientWantsUsage) {
+      // Hold non-null usage for the caller to emit after normal completion with the charge field.
+      if (parsed.usage != null) {
+        onDeferredUsage?.({ ...parsed });
+        delete parsed.usage;
+        if (isEmptyChoices(parsed.choices)) return '';
+      }
+      return `data: ${JSON.stringify(parsed)}\n`;
+    }
 
     if (!clientWantsUsage) {
       // Includes `"usage": null`; the client did not ask for usage at all.

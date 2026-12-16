@@ -10,6 +10,8 @@ import {
   sellCreditsPer1m,
   multiplier,
   passPricing,
+  packagePriceIdr,
+  packagePriceUsdCents,
   BALANCE_CREDITS_PER_IDR,
   IDR_PER_1M_BASE_TOKENS,
 } from './credits.ts';
@@ -86,6 +88,17 @@ test('tokenomics: 1x = Rp 400/1M, markup 30%, floor 1x', () => {
   assert.equal(tokensToCredits(1_000, sellCreditsPer1m(costCreditsPer1m(10))), 588_250);
   // Balance is dearer than packs: Rp 4.000 of balance buys 8M, not 10M.
   assert.equal(4_000 * BALANCE_CREDITS_PER_IDR, 8_000_000);
+});
+
+test('price helpers use the supplied IDR/USD rate and keep the constant as default', () => {
+  // 18,899 IDR/USD: $10/1M input becomes 472.475x cost credits, and $10 becomes Rp 188,990.
+  assert.equal(multiplier(costCreditsPer1m(10, 18_899)), 472.475);
+  assert.equal(packagePriceIdr(1_000, 'USD', 18_899), 188_990);
+  assert.equal(packagePriceUsdCents(188_990, 'IDR', 18_899), 1_000);
+  // Omitting the rate keeps the fallback default (18,100).
+  assert.equal(multiplier(costCreditsPer1m(10)), 452.5);
+  assert.equal(packagePriceIdr(1_000, 'USD'), 181_000);
+  assert.equal(packagePriceUsdCents(181_000, 'IDR'), 1_000);
 });
 
 test('unlimited passes meter input-equivalent tokens', () => {

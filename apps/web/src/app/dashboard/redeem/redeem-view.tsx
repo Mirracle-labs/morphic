@@ -94,12 +94,15 @@ export function RedeemView({
   coupons: initialCoupons,
   giftPackages,
   transactions: initialTransactions,
+  idrPerUsd,
 }: {
   /** Page 1 of every coupon, unfiltered; filters and other pages come from getCouponsPageAction. */
   coupons: NumberedPage<Coupon>;
   giftPackages: GiftPackage[];
   /** Page 1 of the gift card history; other pages come from getGiftHistoryPageAction. */
   transactions: NumberedPage<GiftTransaction>;
+  /** Checkout FX rate loaded server-side from app_settings.idr_per_usd. */
+  idrPerUsd: number;
 }) {
   const { t, locale } = useTranslation();
   const en = locale === 'en';
@@ -618,6 +621,7 @@ export function RedeemView({
         <CheckoutModal
           pkg={checkout.pkg}
           giftCard={checkout.gift}
+          idrPerUsd={idrPerUsd}
           onClose={() => {
             setCheckout(null);
             router.refresh(); // a payment may have settled while the modal was open

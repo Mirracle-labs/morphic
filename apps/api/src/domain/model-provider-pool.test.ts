@@ -144,6 +144,8 @@ test('1B: migration created model_provider_pool with the required shape', async 
     is_enabled: { type: 'boolean', nullable: false },
     cost_input_per_1m: { type: 'integer', nullable: true },
     cost_output_per_1m: { type: 'integer', nullable: true },
+    // Pooling Phase 3 cached input cost override (migration 0028).
+    cost_cached_input_per_1m: { type: 'integer', nullable: true },
     ttfb_timeout_ms: { type: 'integer', nullable: true },
     data_policy: { type: 'text', nullable: true },
     // Protocol Phase 4 capability matrix (migration 0019).

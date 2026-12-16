@@ -1,5 +1,7 @@
 import { newId } from './ids';
 import { upstreamError } from './errors';
+import { clampCachedTokens } from '@morphic/shared/credits';
+import { readCachedTokensFromUsage } from '../domain/openai-usage';
 import type {
   ChatCompletion,
   ChatMessage,
@@ -48,10 +50,11 @@ export function mapUsage(usage?: ChatUsage | null): ResponsesUsage | null {
   }
   return {
     input_tokens: usage.prompt_tokens,
-    input_tokens_details: { cached_tokens: 0 },
+    input_tokens_details: { cached_tokens: clampCachedTokens(usage.prompt_tokens, readCachedTokensFromUsage(usage)) },
     output_tokens: usage.completion_tokens,
     output_tokens_details: { reasoning_tokens: 0 },
     total_tokens: usage.total_tokens,
+    ...(usage.charge_credits !== undefined ? { charge_credits: usage.charge_credits } : {}),
   };
 }
 

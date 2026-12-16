@@ -1,0 +1,1 @@
+-- No-op: starting pools were removed to make pools strictly opt-in; kept to preserve migration journal order.

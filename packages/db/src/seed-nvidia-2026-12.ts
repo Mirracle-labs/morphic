@@ -5,7 +5,6 @@
 //   pnpm --filter @morphic/db exec tsx --env-file=../../.env src/seed-nvidia-2026-12.ts          # dry run
 //   pnpm --filter @morphic/db exec tsx --env-file=../../.env src/seed-nvidia-2026-12.ts --apply  # write
 import { eq } from 'drizzle-orm';
-import { tierCreditsPer1m, type ModelTier } from '@morphic/shared/credits';
 import { db, schema as s } from './index';
 
 const apply = process.argv.includes('--apply');
@@ -14,10 +13,10 @@ const log = (...a: unknown[]) => console.log(apply ? '' : '[dry-run]', ...a);
 const NAME = 'nvidia';
 const BASE_URL = 'https://integrate.api.nvidia.com/v1';
 
-const MODELS: { publicModelId: string; providerModelId: string; displayName: string; description: string; contextLength: number; vision: boolean; tier: ModelTier }[] = [
-  { publicModelId: 'nvidia/nemotron-3-ultra', providerModelId: 'nvidia/nemotron-3-ultra-550b-a55b', displayName: 'Nemotron 3 Ultra (NVIDIA)', description: 'Hybrid Mamba-Transformer MoE with 1M context for agentic reasoning, coding and tool calling.', contextLength: 1_000_000, vision: false, tier: 'thinking' },
-  { publicModelId: 'nvidia/nemotron-3.5-super-vl', providerModelId: 'nvidia/nemotron-3.5-super-vl-120b-a12b', displayName: 'Nemotron 3.5 Super VL (NVIDIA)', description: 'Reasoning model for agentic, coding, tool-calling and multimodal work.', contextLength: 32_000, vision: true, tier: 'thinking' },
-  { publicModelId: 'nvidia/nemotron-3.5-lightning', providerModelId: 'nvidia/nemotron-3.5-lightning-30b-a3b', displayName: 'Nemotron 3.5 Lightning (NVIDIA)', description: 'Fast 30B A3B MoE model for specialized agentic tasks.', contextLength: 128_000, vision: false, tier: 'flash' },
+const MODELS: { publicModelId: string; providerModelId: string; displayName: string; description: string; contextLength: number; vision: boolean; inputCreditsPer1m: number; outputCreditsPer1m: number }[] = [
+  { publicModelId: 'nvidia/nemotron-3-ultra', providerModelId: 'nvidia/nemotron-3-ultra-550b-a55b', displayName: 'Nemotron 3 Ultra (NVIDIA)', description: 'Hybrid Mamba-Transformer MoE with 1M context for agentic reasoning, coding and tool calling.', contextLength: 1_000_000, vision: false, inputCreditsPer1m: 42_354_000, outputCreditsPer1m: 164_710_000 },
+  { publicModelId: 'nvidia/nemotron-3.5-super-vl', providerModelId: 'nvidia/nemotron-3.5-super-vl-120b-a12b', displayName: 'Nemotron 3.5 Super VL (NVIDIA)', description: 'Reasoning model for agentic, coding, tool-calling and multimodal work.', contextLength: 32_000, vision: true, inputCreditsPer1m: 42_354_000, outputCreditsPer1m: 164_710_000 },
+  { publicModelId: 'nvidia/nemotron-3.5-lightning', providerModelId: 'nvidia/nemotron-3.5-lightning-30b-a3b', displayName: 'Nemotron 3.5 Lightning (NVIDIA)', description: 'Fast 30B A3B MoE model for specialized agentic tasks.', contextLength: 128_000, vision: false, inputCreditsPer1m: 20_708_000, outputCreditsPer1m: 62_120_000 },
 ];
 const MAX_OUTPUT = 16_384;
 
@@ -34,17 +33,15 @@ for (const m of MODELS) {
     log(`model ${m.publicModelId}: exists`);
     continue;
   }
-  log(`model ${m.publicModelId}: create, tier ${m.tier}`);
+  log(`model ${m.publicModelId}: create`);
   if (!apply) continue;
-  const { vision, tier, ...model } = m;
+  const { vision, ...model } = m;
   const [created] = await db
     .insert(s.models)
     .values({
       ...model,
       providerId: provider!.id,
       capabilities: ['chat', 'reasoning', 'coding', 'tool-calling', ...(vision ? ['vision', 'multimodal'] : [])],
-      ...tierCreditsPer1m(tier),
-      tier,
       status: 'active',
     })
     .returning({ id: s.models.id });

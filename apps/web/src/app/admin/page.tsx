@@ -6,7 +6,7 @@ import { requireAdmin } from '@/lib/actions';
 import { getServerTranslation } from '@/lib/i18n/server';
 import { formatCredits } from '@/lib/utils';
 import { AutoRefresh } from '@/components/AutoRefresh';
-import { IDR_PER_USD } from '@/lib/money';
+import { getIdrPerUsd } from '@/lib/money';
 import { memo } from '@/lib/memo';
 import { LIVE_TTL_MS, SLOW_TTL_MS } from '@/lib/refresh';
 import { Activity, AlertTriangle, Users, Cpu, DollarSign, Zap, ServerCrash } from 'lucide-react';
@@ -106,18 +106,19 @@ async function CoreStatsCardsSection({ t }: { t: any }) {
     | undefined;
 
   try {
-    [stats] = await memo('admin:overview:core', 10 * 60_000, () =>
-      db
+    [stats] = await memo('admin:overview:core', 10 * 60_000, async () => {
+      const idrPerUsd = await getIdrPerUsd();
+      return db
         .select({
           usersCount: sql<number>`(select count(*)::int from ${s.users})`,
           modelsCount: sql<number>`(select count(*)::int from ${s.models} where ${s.models.status} = 'active')`,
           paymentsCount: sql<number>`(select count(*)::int from ${s.payments} where ${s.payments.status} = 'paid')`,
-          paymentsTotal: sql<number>`(select coalesce(sum(case when ${s.payments.currency} = 'USD' then ${s.payments.amountCents}::numeric / 100 * ${IDR_PER_USD} else ${s.payments.amountCents} end), 0)::float8 from ${s.payments} where ${s.payments.status} = 'paid')`,
+          paymentsTotal: sql<number>`(select coalesce(sum(case when ${s.payments.currency} = 'USD' then ${s.payments.amountCents}::numeric / 100 * ${idrPerUsd} else ${s.payments.amountCents} end), 0)::float8 from ${s.payments} where ${s.payments.status} = 'paid')`,
           usageRequests: sql<number>`(select count(*)::int from ${s.usageRecords})`,
           usageCredits: sql<number>`(select coalesce(sum(${s.usageRecords.creditsConsumed}), 0)::bigint from ${s.usageRecords})`,
         })
-        .from(sql`(select 1) as _core`),
-    );
+        .from(sql`(select 1) as _core`);
+    });
   } catch {
     // DB timeout — render cards with zero values so page still loads
   }

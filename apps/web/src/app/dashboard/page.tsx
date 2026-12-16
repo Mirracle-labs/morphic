@@ -10,6 +10,7 @@ import { PREVIEW_LIMIT } from '@/lib/pagination';
 import DeveloperGateway from '@/components/DeveloperGateway';
 import { AutoRefresh } from '@/components/AutoRefresh';
 import { hasStoredCredentials } from '@/lib/models-data';
+import { getIdrPerUsd, IDR_PER_USD } from '@/lib/money';
 
 interface BalanceSnapshot {
   credits: number;
@@ -159,7 +160,7 @@ export default async function DashboardPage() {
   const userId = session?.user?.id;
 
   // Every load below is independent of the others and shared via short TTL caches where possible.
-  const [balance, activeKeys, usage, recentRequests, modelStats, dailySpend, packTokens] = await Promise.all([
+  const [balance, activeKeys, usage, recentRequests, modelStats, dailySpend, packTokens, idrPerUsd] = await Promise.all([
     userId ? loadBalance() : Promise.resolve<BalanceSnapshot>({ credits: 0, updatedAt: null }),
     userId ? loadActiveKeyCount(userId) : Promise.resolve(0),
     userId
@@ -175,6 +176,10 @@ export default async function DashboardPage() {
           return 0;
         })
       : Promise.resolve(0),
+    getIdrPerUsd().catch((err) => {
+      console.warn('[DashboardPage] IDR/USD rate read failed:', err);
+      return IDR_PER_USD;
+    }),
   ]);
 
   return (
@@ -183,6 +188,7 @@ export default async function DashboardPage() {
       <AutoRefresh />
       <DeveloperGateway
         userBalance={balance.credits}
+        idrPerUsd={idrPerUsd}
         packTokens={packTokens}
         balanceUpdatedAt={balance.updatedAt}
         recentRequests={recentRequests}

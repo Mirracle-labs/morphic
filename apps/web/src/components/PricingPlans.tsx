@@ -35,6 +35,8 @@ const TILT_SPRING = { stiffness: 150, damping: 18, mass: 0.5 };
 interface PricingPlansProps {
   /** Active packages from the database; the cards and prices come from here. */
   packages: BillingPackage[];
+  /** Checkout FX rate loaded server-side from app_settings.idr_per_usd. */
+  idrPerUsd: number;
   isLoggedIn?: boolean;
   showPricingHubLink?: boolean;
 }
@@ -249,27 +251,27 @@ const KIND_LABELS: Record<PackageKind, string> = {
   unlimited: 'UNLIMITED PASS',
 };
 
-function toPlan(pkg: BillingPackage, en: boolean, ctaLabel: string): Plan {
+function toPlan(pkg: BillingPackage, en: boolean, idrPerUsd: number, ctaLabel: string): Plan {
   const isPass = pkg.kind === 'unlimited';
   const name = isPass ? (pkg.modelDisplayName ?? pkg.name) : pkg.name;
   return {
     id: pkg.id,
     kindLabel: KIND_LABELS[pkg.kind],
     name,
-    price: priceParts(pkg, en),
+    price: priceParts(pkg, en, idrPerUsd),
     priceSuffix: isPass ? `/ ${fmtDuration(pkg.durationHours ?? 24, en)}` : '',
-    ...packageHeadline(pkg, en),
-    desc: packageSummary(pkg, en),
+    ...packageHeadline(pkg, en, idrPerUsd),
+    desc: packageSummary(pkg, en, idrPerUsd),
     features: packageFeatures(pkg, en, GATEWAY_LIMITS),
     cta: `${ctaLabel} ${name}`,
   };
 }
 
-export default function PricingPlans({ packages, isLoggedIn = false, showPricingHubLink = true }: PricingPlansProps) {
+export default function PricingPlans({ packages, idrPerUsd, isLoggedIn = false, showPricingHubLink = true }: PricingPlansProps) {
   const { t, locale } = useTranslation();
   const en = locale === 'en';
-  const creditPlans = packages.filter((p) => p.kind !== 'unlimited').map((p) => toPlan(p, en, t.pricing.choosePlan));
-  const passPlans = packages.filter((p) => p.kind === 'unlimited').map((p) => toPlan(p, en, t.pricing.activatePass));
+  const creditPlans = packages.filter((p) => p.kind !== 'unlimited').map((p) => toPlan(p, en, idrPerUsd, t.pricing.choosePlan));
+  const passPlans = packages.filter((p) => p.kind === 'unlimited').map((p) => toPlan(p, en, idrPerUsd, t.pricing.activatePass));
   const [mode, setMode] = useState<Mode>(creditPlans.length || !passPlans.length ? 'credits' : 'passes');
   // Index the user picked; null falls back to the first (cheapest) card.
   const [picked, setPicked] = useState<number | null>(null);

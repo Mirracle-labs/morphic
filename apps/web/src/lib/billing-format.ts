@@ -1,6 +1,6 @@
 // Shared billing copy: token amounts, what a package delivers, and its price in the viewer's
 // currency. Indonesian shows Rupiah (Duitku), English shows USD (PayPal); both buy the same package.
-import { BALANCE_CREDITS_PER_IDR, IDR_PER_1M_BASE_TOKENS, IDR_PER_USD, TOKEN_PACK_HOURS, multiplier, packagePriceIdr, packagePriceUsdCents } from '@morphic/shared/credits';
+import { BALANCE_CREDITS_PER_IDR, IDR_PER_1M_BASE_TOKENS, TOKEN_PACK_HOURS, multiplier, packagePriceIdr, packagePriceUsdCents } from '@morphic/shared/credits';
 
 export type PackageKind = 'balance' | 'tokens' | 'unlimited';
 
@@ -29,9 +29,9 @@ export function fmtTokens(n: number, en: boolean): string {
 export const balanceIdr = (credits: number) => Math.floor(credits / BALANCE_CREDITS_PER_IDR);
 
 /** Balance credits as money at the top-up rate: "Rp20.000" / "$1.10". */
-export function fmtBalance(credits: number, en: boolean): string {
+export function fmtBalance(credits: number, en: boolean, idrPerUsd: number): string {
   const idr = balanceIdr(credits);
-  return en ? `$${(idr / IDR_PER_USD).toFixed(2)}` : `Rp${idr.toLocaleString('id-ID')}`;
+  return en ? `$${(idr / idrPerUsd).toFixed(2)}` : `Rp${idr.toLocaleString('id-ID')}`;
 }
 
 export function fmtDuration(hours: number, en: boolean): string {
@@ -46,16 +46,17 @@ export function fmtDuration(hours: number, en: boolean): string {
 export function priceParts(
   pkg: Pick<BillingPackage, 'priceCents' | 'currency'>,
   en: boolean,
+  idrPerUsd: number,
 ): { value: number; format: (value: number) => string } {
   const cents = pkg.priceCents ?? 0;
   return en
-    ? { value: packagePriceUsdCents(cents, pkg.currency) / 100, format: (value) => `$${value.toFixed(2)}` }
-    : { value: packagePriceIdr(cents, pkg.currency), format: (value) => `Rp${Math.round(value).toLocaleString('id-ID')}` };
+    ? { value: packagePriceUsdCents(cents, pkg.currency, idrPerUsd) / 100, format: (value) => `$${value.toFixed(2)}` }
+    : { value: packagePriceIdr(cents, pkg.currency, idrPerUsd), format: (value) => `Rp${Math.round(value).toLocaleString('id-ID')}` };
 }
 
 /** Price in the viewer's currency, as the gateway will charge it (PayPal floor included). */
-export function fmtPrice(pkg: Pick<BillingPackage, 'priceCents' | 'currency'>, en: boolean): string {
-  const { value, format } = priceParts(pkg, en);
+export function fmtPrice(pkg: Pick<BillingPackage, 'priceCents' | 'currency'>, en: boolean, idrPerUsd: number): string {
+  const { value, format } = priceParts(pkg, en, idrPerUsd);
   return format(value);
 }
 
@@ -67,18 +68,19 @@ export function fmtPrice(pkg: Pick<BillingPackage, 'priceCents' | 'currency'>, e
 export function fmtListPrice(
   pkg: Pick<BillingPackage, 'kind' | 'creditAllowance' | 'priceCents' | 'currency'>,
   en: boolean,
+  idrPerUsd: number,
 ): string | null {
   const listIdr =
     pkg.kind === 'tokens' ? Math.round((pkg.creditAllowance / 1_000_000) * IDR_PER_1M_BASE_TOKENS)
     : pkg.kind === 'balance' ? balanceIdr(pkg.creditAllowance)
     : 0;
-  const list = priceParts({ priceCents: listIdr, currency: 'IDR' }, en);
-  const price = priceParts(pkg, en);
+  const list = priceParts({ priceCents: listIdr, currency: 'IDR' }, en, idrPerUsd);
+  const price = priceParts(pkg, en, idrPerUsd);
   return listIdr > 0 && list.value > price.value ? list.format(list.value) : null;
 }
 
 /** One line on what the buyer gets and how it is charged. */
-export function packageSummary(pkg: BillingPackage, en: boolean): string {
+export function packageSummary(pkg: BillingPackage, en: boolean, idrPerUsd: number): string {
   const tokens = fmtTokens(pkg.creditAllowance, en);
   if (pkg.kind === 'unlimited') {
     const model = pkg.modelDisplayName ?? (en ? 'one model' : 'satu model');
@@ -93,7 +95,7 @@ export function packageSummary(pkg: BillingPackage, en: boolean): string {
       ? `${tokens} for any model, charged by each model's multiplier. Valid ${span}.`
       : `${tokens} untuk semua model, dipotong sesuai multiplier model. Berlaku ${span}.`;
   }
-  const money = fmtBalance(pkg.creditAllowance, en);
+  const money = fmtBalance(pkg.creditAllowance, en, idrPerUsd);
   return en
     ? `${money} added to your balance, spent at each model's per-token price. Never expires.`
     : `${money} masuk ke saldo, terpakai sesuai harga per token tiap model. Tidak hangus.`;
@@ -107,7 +109,7 @@ export interface GatewayLimits {
 }
 
 /** The big figure on a pricing card and the unit under it. */
-export function packageHeadline(pkg: BillingPackage, en: boolean): { amount: string; unit: string } {
+export function packageHeadline(pkg: BillingPackage, en: boolean, idrPerUsd: number): { amount: string; unit: string } {
   if (pkg.kind === 'unlimited') {
     const perDay = fmtTokens(pkg.creditAllowance, en);
     return {
@@ -116,7 +118,7 @@ export function packageHeadline(pkg: BillingPackage, en: boolean): { amount: str
     };
   }
   if (pkg.kind === 'tokens') return { amount: fmtCompact(pkg.creditAllowance, en), unit: en ? 'tokens' : 'token' };
-  return { amount: fmtBalance(pkg.creditAllowance, en), unit: en ? 'balance' : 'saldo' };
+  return { amount: fmtBalance(pkg.creditAllowance, en, idrPerUsd), unit: en ? 'balance' : 'saldo' };
 }
 
 function limitFeatures(limits: GatewayLimits, en: boolean): string[] {
@@ -174,7 +176,12 @@ const MATRIX_KINDS: PackageKind[] = ['balance', 'tokens', 'unlimited'];
  * Comparison of the kinds of package that are really on sale. Only facts we can back: what each
  * kind delivers (from the package rows) and the limits that apply to every account alike.
  */
-export function buildPricingMatrix(packages: BillingPackage[], en: boolean, limits: GatewayLimits): PricingMatrix {
+export function buildPricingMatrix(
+  packages: BillingPackage[],
+  en: boolean,
+  limits: GatewayLimits,
+  idrPerUsd: number,
+): PricingMatrix {
   const cheapestByKind = new Map<PackageKind, BillingPackage>();
   for (const pkg of [...packages].sort((a, b) => (a.priceCents ?? 0) - (b.priceCents ?? 0))) {
     if (!cheapestByKind.has(pkg.kind)) cheapestByKind.set(pkg.kind, pkg);
@@ -190,11 +197,11 @@ export function buildPricingMatrix(packages: BillingPackage[], en: boolean, limi
   };
   const columns = kinds.map((kind): PricingColumn => {
     const pkg = cheapestByKind.get(kind)!;
-    return { kind, title: titles[kind], packageId: pkg.id, price: fmtPrice(pkg, en) };
+    return { kind, title: titles[kind], packageId: pkg.id, price: fmtPrice(pkg, en, idrPerUsd) };
   });
 
   const headline = (kind: PackageKind) => {
-    const { amount, unit } = packageHeadline(cheapestByKind.get(kind)!, en);
+    const { amount, unit } = packageHeadline(cheapestByKind.get(kind)!, en, idrPerUsd);
     return `${amount} ${unit}`;
   };
   const validity = (kind: PackageKind) => {

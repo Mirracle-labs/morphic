@@ -188,3 +188,52 @@ test('sanitizeCompletionBody: rejects an error payload', () => {
   const result = sanitizeCompletionBody(JSON.stringify({ error: { message: 'upstream secret' } }), PUBLIC);
   assert.deepEqual(result, { ok: false, reason: 'error_payload' });
 });
+
+
+test('sse-sanitize deferUsage: holds usage chunk, suppresses [DONE], and keeps content chunks uncharged', () => {
+  const deferred: Record<string, unknown>[] = [];
+  const seen: Record<string, unknown>[] = [];
+  const s = createSseSanitizer({
+    publicModel: PUBLIC,
+    clientWantsUsage: true,
+    deferUsage: true,
+    onChunk: (chunk) => seen.push(structuredClone(chunk)),
+    onDeferredUsage: (chunk) => deferred.push(chunk),
+  });
+  assert.equal(
+    s.push(dataLine({ model: 'upstream/internal', choices: [{ delta: { content: 'hi' } }], usage: null })),
+    `data: ${JSON.stringify({ model: PUBLIC, choices: [{ delta: { content: 'hi' } }], usage: null })}\n`,
+  );
+  assert.equal(
+    s.push(
+      dataLine({
+        model: 'upstream/internal',
+        choices: [],
+        usage: { prompt_tokens: 3, completion_tokens: 2 },
+      }),
+    ),
+    '',
+    'usage-only chunk is withheld for the handler',
+  );
+  assert.equal(s.push('data: [DONE]\n'), '', '[DONE] is left for the handler after the final usage chunk');
+  assert.equal(seen.length, 2, 'billing onChunk still sees the original usage chunk');
+  assert.equal(deferred.length, 1);
+  assert.deepEqual(deferred[0], {
+    model: PUBLIC,
+    choices: [],
+    usage: { prompt_tokens: 3, completion_tokens: 2 },
+  });
+  // Content + usage chunk forwards content without usage and holds the usage for the final chunk.
+  assert.equal(
+    s.push(
+      dataLine({
+        model: 'upstream/internal',
+        choices: [{ delta: { content: 'ok' } }],
+        usage: { prompt_tokens: 4, completion_tokens: 1 },
+      }),
+    ),
+    `data: ${JSON.stringify({ model: PUBLIC, choices: [{ delta: { content: 'ok' } }] })}\n`,
+  );
+  assert.equal(deferred.length, 2);
+  assert.deepEqual(deferred[1]!.usage, { prompt_tokens: 4, completion_tokens: 1 });
+});

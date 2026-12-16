@@ -42,6 +42,23 @@ export const ModelObjectSchema = z
       description: 'Recommended model ID to use if this model is deprecated',
       example: null,
     }),
+    type: z.enum(['model', 'pool']).openapi({
+      description: 'Entry kind: a single model id or a pool slug routed across member models',
+      example: 'model',
+    }),
+    pricing: z
+      .object({
+        input_credits_per_1m: z.number().openapi({
+          description: 'Credits charged per 1M input tokens for this id',
+          example: 1_000_000,
+        }),
+        output_credits_per_1m: z.number().openapi({
+          description: 'Credits charged per 1M output tokens for this id',
+          example: 2_000_000,
+        }),
+      })
+      .optional()
+      .openapi({ description: 'Sell price in credits per 1M tokens; omitted for a synthetic alias with no snapshot model' }),
   })
   .openapi('ModelObject');
 
@@ -116,6 +133,11 @@ export const ChatCompletionUsageSchema = z
     total_tokens: z.number().openapi({
       description: 'Total number of tokens used in request and response',
       example: 112,
+    }),
+    charge_credits: z.number().int().optional().openapi({
+      description:
+        'Credits charged for this request (equal to usage_records.credits_consumed). 0 for unlimited passes or error/refunded rows. Unit: credits.',
+      example: 110,
     }),
   })
   .openapi('ChatCompletionUsage');

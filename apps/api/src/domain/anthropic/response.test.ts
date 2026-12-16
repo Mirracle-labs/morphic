@@ -106,3 +106,39 @@ test('response: a body without choices throws', () => {
   assert.throws(() => translateAnthropicResponse({ choices: [] }, { model: 'x' }));
   assert.throws(() => translateAnthropicResponse({}, { model: 'x' }));
 });
+
+test('response: cached input is reported as cache_read_input_tokens and removed from input_tokens', () => {
+  const message = translateAnthropicResponse(
+    upstream({
+      usage: {
+        prompt_tokens: 100,
+        completion_tokens: 50,
+        prompt_tokens_details: { cached_tokens: 80 },
+      },
+    }),
+    { model: 'claude-test' },
+  );
+  assert.deepEqual(message.usage, {
+    input_tokens: 20,
+    output_tokens: 50,
+    cache_read_input_tokens: 80,
+  });
+});
+
+test('response: invalid or oversized cached_tokens values are ignored/clamped', () => {
+  const bad = translateAnthropicResponse(
+    upstream({ usage: { prompt_tokens: 10, completion_tokens: 2, prompt_tokens_details: { cached_tokens: -1 } } }),
+    { model: 'claude-test' },
+  );
+  assert.deepEqual(bad.usage, { input_tokens: 10, output_tokens: 2 });
+  const fraction = translateAnthropicResponse(
+    upstream({ usage: { prompt_tokens: 10, completion_tokens: 2, prompt_tokens_details: { cached_tokens: 2.5 } } }),
+    { model: 'claude-test' },
+  );
+  assert.deepEqual(fraction.usage, { input_tokens: 10, output_tokens: 2 });
+  const oversized = translateAnthropicResponse(
+    upstream({ usage: { prompt_tokens: 10, completion_tokens: 2, prompt_tokens_details: { cached_tokens: 99 } } }),
+    { model: 'claude-test' },
+  );
+  assert.deepEqual(oversized.usage, { input_tokens: 0, output_tokens: 2, cache_read_input_tokens: 10 });
+});

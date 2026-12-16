@@ -12,6 +12,7 @@
     "./anthropic": "./src/anthropic.ts",
     "./provider-crypto": "./src/provider-crypto.ts",
     "./model-readiness": "./src/model-readiness.ts",
+    "./pool-cost": "./src/pool-cost.ts",
     "./admin-rbac": "./src/admin-rbac.ts",
     "./admin-step-up": "./src/admin-step-up.ts",
     "./email": "./src/email.ts"

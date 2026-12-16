@@ -59,6 +59,14 @@ ALTER PUBLICATION morphic_mirror ADD TABLE public.<new_table>;
 ALTER SUBSCRIPTION morphic_mirror REFRESH PUBLICATION;
 ```
 
+When a new table's rows are seeded by the migration itself, the rows already exist on both the
+mirror and the primary (because the migration runs on both). Copying them again would duplicate
+them, so refresh the publication without copying initial data:
+
+```sql
+ALTER SUBSCRIPTION morphic_mirror REFRESH PUBLICATION WITH (copy_data = false);
+```
+
 ### 5. Deploy
 
 Build and restart the API after both databases have the change.

@@ -166,3 +166,18 @@ test('E. parseSseStream yields parsed chat chunks across chunk boundaries and st
   assert.equal(parsed.length, 1);
   assert.deepEqual(parsed[0], { a: 1 });
 });
+
+
+test('G. usage charge_credits from the final chat chunk reaches response.completed', () => {
+  const converter = new StreamConverter(mockReq);
+  converter.push({ choices: [{ delta: { content: 'Hi' } }] });
+  converter.push({
+    choices: [],
+    usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7, charge_credits: 7 },
+  });
+  const events = converter.finish();
+  const completed = events.find((e) => e.event === 'response.completed');
+  assert.ok(completed);
+  const response = completed.data.response as ResponsesObject;
+  assert.equal(response.usage?.charge_credits, 7);
+});

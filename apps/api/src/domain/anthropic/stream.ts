@@ -1,5 +1,7 @@
+import { clampCachedTokens } from '@morphic/shared/credits';
 import type { AnthropicUsage } from '@morphic/shared/anthropic';
 import type { AnthropicErrorType } from '@morphic/shared/anthropic';
+import { readCachedTokensFromUsage } from '../openai-usage';
 import { anthropicMessageId, mapStopReason } from './response';
 
 /**
@@ -24,7 +26,11 @@ interface ToolAccumulator {
 }
 
 export interface AnthropicStreamState {
-  usage: { prompt_tokens?: number; completion_tokens?: number } | null;
+  usage: {
+    prompt_tokens?: number;
+    completion_tokens?: number;
+    prompt_tokens_details?: { cached_tokens?: unknown };
+  } | null;
   /** Text + tool-argument bytes, used for token estimation when usage is absent. */
   outputText: string;
   /** Reasoning deltas, cached for providers that require a reasoning echo. */
@@ -42,7 +48,7 @@ export interface AnthropicStreamTranslator {
   notice(text: string): string;
   flush(): string;
   /** `outputTokens` is the estimate used when the upstream never sent usage. */
-  finish(outputTokens?: number): string;
+  finish(outputTokens?: number, chargeCredits?: number): string;
   fail(type?: AnthropicErrorType, message?: string): string;
   readonly done: boolean;
   readonly state: AnthropicStreamState;
@@ -141,7 +147,7 @@ export function createAnthropicStreamTranslator(
       return '';
     }
     if (isObject(chunk.usage)) {
-      state.usage = chunk.usage as { prompt_tokens?: number; completion_tokens?: number };
+      state.usage = chunk.usage as AnthropicStreamState['usage'];
     }
     const choice = Array.isArray(chunk.choices) && isObject(chunk.choices[0]) ? chunk.choices[0] : null;
     if (!choice) return '';
@@ -228,7 +234,7 @@ export function createAnthropicStreamTranslator(
     return out;
   };
 
-  const finish = (outputTokens?: number): string => {
+  const finish = (outputTokens?: number, chargeCredits?: number): string => {
     if (done) return '';
     let out = start();
     out += closeBlock();
@@ -243,9 +249,13 @@ export function createAnthropicStreamTranslator(
       });
       out += event('content_block_stop', { type: 'content_block_stop', index });
     }
+    const promptTokens =
+      typeof state.usage?.prompt_tokens === 'number' ? state.usage.prompt_tokens : options.inputTokens;
+    const cachedTokens = clampCachedTokens(promptTokens, readCachedTokensFromUsage(state.usage));
     const usage: AnthropicUsage = {
-      input_tokens: options.inputTokens,
+      input_tokens: Math.max(0, promptTokens - cachedTokens),
       output_tokens: state.usage?.completion_tokens ?? outputTokens ?? 0,
+      ...(cachedTokens > 0 ? { cache_read_input_tokens: cachedTokens } : {}),
     };
     out += event('message_delta', {
       type: 'message_delta',
@@ -253,7 +263,11 @@ export function createAnthropicStreamTranslator(
         stop_reason: mapStopReason(state.finishReason, state.hasToolUse || tools.size > 0),
         stop_sequence: null,
       },
-      usage: { output_tokens: usage.output_tokens },
+      usage: {
+        output_tokens: usage.output_tokens,
+        ...(cachedTokens > 0 ? { cache_read_input_tokens: cachedTokens } : {}),
+        ...(chargeCredits !== undefined ? { charge_credits: chargeCredits } : {}),
+      },
     });
     out += event('message_stop', { type: 'message_stop' });
     done = true;

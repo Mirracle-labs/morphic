@@ -4,7 +4,7 @@
 // clash with balances.credits.
 import { and, desc, eq, gt, isNotNull, lt, lte, ne, sql } from 'drizzle-orm';
 import { db, schema as s } from '@morphic/db';
-import { IDR_PER_USD } from './money.ts';
+import { getIdrPerUsd } from './money.ts';
 import { SLOW_TTL_MS } from './refresh.ts';
 
 const L = s.requestLogs;
@@ -15,9 +15,10 @@ const DAY = 24 * HOUR;
 
 /** All paid top-ups: Rupiah received (USD converted) and credits sold. */
 export async function loadSales() {
+  const idrPerUsd = await getIdrPerUsd();
   const [row] = await db
     .select({
-      idr: sql<number>`coalesce(sum(case when ${s.payments.currency} = 'USD' then ${s.payments.amountCents}::numeric / 100 * ${IDR_PER_USD} else ${s.payments.amountCents} end), 0)::float8`,
+      idr: sql<number>`coalesce(sum(case when ${s.payments.currency} = 'USD' then ${s.payments.amountCents}::numeric / 100 * ${idrPerUsd} else ${s.payments.amountCents} end), 0)::float8`,
       credits: sql<number>`coalesce(sum(${s.payments.credits}), 0)::float8`,
     })
     .from(s.payments)

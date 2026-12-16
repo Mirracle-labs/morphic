@@ -3,6 +3,7 @@ import { db, schema as s } from '@morphic/db';
 import { resolveProviderCredentials } from '@morphic/shared/provider-crypto';
 import { isPoolEnabled } from '@morphic/shared/model-readiness';
 import { normalizeModelId } from '@morphic/shared/models';
+import { exceedsPoolCostLimit, resolvePoolEntryCost } from '@morphic/shared/pool-cost';
 import { checkCircuit, getCircuitState } from './circuit-breaker';
 import { resolveUpstreamTotalTimeoutMs } from '../lib/infra/redis-store';
 import {
@@ -12,17 +13,35 @@ import {
   type RequiredCapability,
 } from './provider-capabilities';
 import { clampOutputCap, stripMultiplierParams } from './request-guards';
+import {
+  isPoolMemberOverShareCap,
+  readPoolShareCounts,
+  readStickyModel,
+} from './pool-state';
 
 export interface ResolvedRoute {
   providerName: string;
   baseUrl: string;
   credential: string | null;
   providerModelId: string;
+  /** Served model row id (member model for a pool request, effective model otherwise). */
   modelId: string;
+  /** Public id of the served model; sent as X-Morphic-Served-Model. */
+  servedPublicModelId: string;
+  /** Pool id for pool-slug requests; null for model-id requests. */
+  poolId: string | null;
   contextLength: number;
-  pricing: { inputCreditsPer1m: number; outputCreditsPer1m: number };
+  pricing: {
+    inputCreditsPer1m: number;
+    outputCreditsPer1m: number;
+    cachedInputCreditsPer1m?: number | null;
+  };
   /** Provider cost in credits per 1M tokens; null unless both directions are configured. */
-  upstreamPricing: { inputCreditsPer1m: number; outputCreditsPer1m: number } | null;
+  upstreamPricing: {
+    inputCreditsPer1m: number;
+    outputCreditsPer1m: number;
+    cachedInputCreditsPer1m?: number | null;
+  } | null;
   providerId: string;
   isUsingFallback: boolean;
   deprecationWarning: string | null;
@@ -84,11 +103,36 @@ export interface RouterModelSource {
   capabilities: string[];
   inputCreditsPer1m: number;
   outputCreditsPer1m: number;
+  cachedInputCreditsPer1m: number | null;
   providerCostInputPer1m: number | null;
   providerCostOutputPer1m: number | null;
+  providerCostCachedInputPer1m: number | null;
   status: string;
+  /** Model-pool membership (Phase 2 routing reads these). Null = not in a pool. */
+  poolId: string | null;
+  poolWeight: number;
+  poolMaxShareBps: number | null;
+  imageTokenAllowance: number | null;
   replacementModelAlias: string | null;
   fallbackProviderId: string | null;
+}
+
+export interface RouterModelPoolSource {
+  id: string;
+  slug: string;
+  displayName: string;
+  description: string | null;
+  inputCreditsPer1m: number;
+  outputCreditsPer1m: number;
+  cachedInputCreditsPer1m: number | null;
+  marginFloorBps: number;
+  floorEnabled: boolean;
+  status: 'active' | 'inactive';
+  sortOrder: number;
+  maxAttempts: number;
+  stickyTtlSeconds: number;
+  shareWindowMinutes: number;
+  shareMinSample: number;
 }
 
 export interface RouterProviderSource {
@@ -110,6 +154,7 @@ export interface RouterPoolSource {
   isEnabled: boolean;
   costInputPer1m: number | null;
   costOutputPer1m: number | null;
+  costCachedInputPer1m: number | null;
   ttfbTimeoutMs: number | null;
   // Protocol Phase 4 capability matrix.
   supportsTools: boolean;
@@ -127,6 +172,8 @@ export interface RouterSnapshotSource {
   models: RouterModelSource[];
   providers: RouterProviderSource[];
   pool: RouterPoolSource[];
+  /** Pool aliases (model_pools), loaded for Phase 2 routing; not used by 1A route plans. */
+  modelPools: RouterModelPoolSource[];
 }
 
 export type RouterSnapshotLoader = () => Promise<RouterSnapshotSource>;
@@ -134,6 +181,7 @@ export type RouterSnapshotLoader = () => Promise<RouterSnapshotSource>;
 interface RoutePricing {
   inputCreditsPer1m: number;
   outputCreditsPer1m: number;
+  cachedInputCreditsPer1m?: number | null;
 }
 
 interface RouterSnapshot {
@@ -143,6 +191,9 @@ interface RouterSnapshot {
   byModelId: Map<string, RouterModelSource>;
   providers: Map<string, RouterProviderSource>;
   poolByModelId: Map<string, RouterPoolSource[]>;
+  modelPools: Map<string, RouterModelPoolSource>;
+  /** Active/inactive pool lookup by the same case-insensitive normalization as model ids. */
+  modelPoolsByNormalizedSlug: Map<string, RouterModelPoolSource>;
 }
 
 interface RouteCandidate {
@@ -157,6 +208,16 @@ interface RouteCandidate {
   weight: number;
   ttfbTimeoutMs: number | null;
   upstreamPricing: RoutePricing | null;
+  /**
+   * Pool-request effective cost: both entry columns override, both null fall back to the model,
+   * exactly one set is unknown (null) instead of silently using the model cost.
+   */
+  poolEffectivePricing: RoutePricing | null;
+  // Serving model metadata (member model for a pool candidate; effective model otherwise).
+  modelId: string;
+  servedPublicModelId: string;
+  modelContextLength: number;
+  imageTokenAllowance: number | null;
   // Capability matrix used for per-request filtering and edge behaviour.
   supportsTools: boolean;
   supportsParallelTools: boolean;
@@ -171,7 +232,7 @@ interface RouteCandidate {
 const DEFAULT_ROUTER_CACHE_TTL_MS = 30_000;
 const STALE_RETRY_BACKOFF_MS = 5_000;
 
-function routerCacheTtlMs(env: NodeJS.ProcessEnv = process.env): number {
+export function routerCacheTtlMs(env: NodeJS.ProcessEnv = process.env): number {
   const raw = env.ROUTER_CACHE_TTL_MS;
   if (!raw) return DEFAULT_ROUTER_CACHE_TTL_MS;
   const value = Number(raw);
@@ -211,8 +272,8 @@ export function setRouterSnapshotLoaderForTests(loader: RouterSnapshotLoader | n
   snapshotLoader = loader ?? loadSnapshotFromDb;
 }
 
-async function loadSnapshotFromDb(): Promise<RouterSnapshotSource> {
-  const [models, providers, pool] = await Promise.all([
+export async function loadSnapshotFromDb(): Promise<RouterSnapshotSource> {
+  const [models, providers, pool, modelPools] = await Promise.all([
     db.select({
       id: s.models.id,
       providerId: s.models.providerId,
@@ -222,9 +283,15 @@ async function loadSnapshotFromDb(): Promise<RouterSnapshotSource> {
       capabilities: s.models.capabilities,
       inputCreditsPer1m: s.models.inputCreditsPer1m,
       outputCreditsPer1m: s.models.outputCreditsPer1m,
+      cachedInputCreditsPer1m: s.models.cachedInputCreditsPer1m,
       providerCostInputPer1m: s.models.providerCostInputPer1m,
       providerCostOutputPer1m: s.models.providerCostOutputPer1m,
+      providerCostCachedInputPer1m: s.models.providerCostCachedInputPer1m,
       status: s.models.status,
+      poolId: s.models.poolId,
+      poolWeight: s.models.poolWeight,
+      poolMaxShareBps: s.models.poolMaxShareBps,
+      imageTokenAllowance: s.models.imageTokenAllowance,
       replacementModelAlias: s.models.replacementModelAlias,
       fallbackProviderId: s.models.fallbackProviderId,
     }).from(s.models),
@@ -246,6 +313,7 @@ async function loadSnapshotFromDb(): Promise<RouterSnapshotSource> {
       isEnabled: s.modelProviderPool.isEnabled,
       costInputPer1m: s.modelProviderPool.costInputPer1m,
       costOutputPer1m: s.modelProviderPool.costOutputPer1m,
+      costCachedInputPer1m: s.modelProviderPool.costCachedInputPer1m,
       ttfbTimeoutMs: s.modelProviderPool.ttfbTimeoutMs,
       supportsTools: s.modelProviderPool.supportsTools,
       supportsParallelTools: s.modelProviderPool.supportsParallelTools,
@@ -257,9 +325,26 @@ async function loadSnapshotFromDb(): Promise<RouterSnapshotSource> {
       maxOutputTokens: s.modelProviderPool.maxOutputTokens,
       apiFormat: s.modelProviderPool.apiFormat,
     }).from(s.modelProviderPool),
+    db.select({
+      id: s.modelPools.id,
+      slug: s.modelPools.slug,
+      displayName: s.modelPools.displayName,
+      description: s.modelPools.description,
+      inputCreditsPer1m: s.modelPools.inputCreditsPer1m,
+      outputCreditsPer1m: s.modelPools.outputCreditsPer1m,
+      cachedInputCreditsPer1m: s.modelPools.cachedInputCreditsPer1m,
+      marginFloorBps: s.modelPools.marginFloorBps,
+      floorEnabled: s.modelPools.floorEnabled,
+      status: s.modelPools.status,
+      sortOrder: s.modelPools.sortOrder,
+      maxAttempts: s.modelPools.maxAttempts,
+      stickyTtlSeconds: s.modelPools.stickyTtlSeconds,
+      shareWindowMinutes: s.modelPools.shareWindowMinutes,
+      shareMinSample: s.modelPools.shareMinSample,
+    }).from(s.modelPools),
   ]);
 
-  return { models, providers, pool };
+  return { models, providers, pool, modelPools };
 }
 
 function buildSnapshot(source: RouterSnapshotSource): RouterSnapshot {
@@ -281,6 +366,12 @@ function buildSnapshot(source: RouterSnapshotSource): RouterSnapshot {
     else poolByModelId.set(entry.modelId, [entry]);
   }
 
+  const modelPoolsByNormalizedSlug = new Map<string, RouterModelPoolSource>();
+  for (const pool of source.modelPools) {
+    const normalized = normalizeModelId(pool.slug);
+    if (!modelPoolsByNormalizedSlug.has(normalized)) modelPoolsByNormalizedSlug.set(normalized, pool);
+  }
+
   return {
     loadedAt: Date.now(),
     byPublicModelId,
@@ -288,6 +379,8 @@ function buildSnapshot(source: RouterSnapshotSource): RouterSnapshot {
     byModelId,
     providers: new Map(source.providers.map((provider) => [provider.id, provider])),
     poolByModelId,
+    modelPools: new Map(source.modelPools.map((pool) => [pool.id, pool])),
+    modelPoolsByNormalizedSlug,
   };
 }
 
@@ -403,10 +496,16 @@ function pushPerKey(eligible: RouteCandidate[], keys: string[], candidate: Omit<
 }
 
 function modelUpstreamPricing(model: RouterModelSource): RoutePricing | null {
-  return model.providerCostInputPer1m != null && model.providerCostOutputPer1m != null
+  const cost = resolvePoolEntryCost({
+    input: model.providerCostInputPer1m,
+    output: model.providerCostOutputPer1m,
+    cachedInput: model.providerCostCachedInputPer1m,
+  });
+  return cost
     ? {
-        inputCreditsPer1m: model.providerCostInputPer1m,
-        outputCreditsPer1m: model.providerCostOutputPer1m,
+        inputCreditsPer1m: cost.input,
+        outputCreditsPer1m: cost.output,
+        cachedInputCreditsPer1m: cost.cachedInput,
       }
     : null;
 }
@@ -441,10 +540,13 @@ function buildCandidates(
   model: RouterModelSource,
   usePool: boolean,
   required: readonly RequiredCapability[],
+  options: { poolRequest?: boolean } = {},
 ): CandidateBuild {
   const enabledPool = (snapshot.poolByModelId.get(model.id) ?? []).filter((entry) => entry.isEnabled);
   const modelPricing = modelUpstreamPricing(model);
   const eligible: RouteCandidate[] = [];
+  const poolVision = (supportsVision: boolean) =>
+    supportsVision && (!options.poolRequest || model.imageTokenAllowance != null);
 
   if (usePool && enabledPool.length > 0) {
     for (const entry of enabledPool) {
@@ -458,6 +560,34 @@ function buildCandidates(
       // D9: an entry that declares less context than its model is a misconfigured
       // pool row. Never serve a request from it; other entries may still qualify.
       if (entry.contextLength != null && entry.contextLength < model.contextLength) continue;
+      const entryOverrideComplete = entry.costInputPer1m != null && entry.costOutputPer1m != null;
+      const entryOverridePricing = entryOverrideComplete
+        ? {
+            inputCreditsPer1m: entry.costInputPer1m!,
+            outputCreditsPer1m: entry.costOutputPer1m!,
+            cachedInputCreditsPer1m:
+              entry.costCachedInputPer1m != null ? entry.costCachedInputPer1m : entry.costInputPer1m!,
+          }
+        : null;
+      const poolCost = resolvePoolEntryCost(
+        {
+          input: model.providerCostInputPer1m,
+          output: model.providerCostOutputPer1m,
+          cachedInput: model.providerCostCachedInputPer1m,
+        },
+        {
+          input: entry.costInputPer1m,
+          output: entry.costOutputPer1m,
+          cachedInput: entry.costCachedInputPer1m,
+        },
+      );
+      const poolEffectivePricing = poolCost
+        ? {
+            inputCreditsPer1m: poolCost.input,
+            outputCreditsPer1m: poolCost.output,
+            cachedInputCreditsPer1m: poolCost.cachedInput,
+          }
+        : null;
       pushPerKey(eligible, keys, {
         providerId: provider.id,
         providerName: provider.name,
@@ -466,15 +596,17 @@ function buildCandidates(
         priority: entry.priority,
         weight: entry.weight,
         ttfbTimeoutMs: entry.ttfbTimeoutMs ?? null,
-        upstreamPricing:
-          entry.costInputPer1m != null && entry.costOutputPer1m != null
-            ? { inputCreditsPer1m: entry.costInputPer1m, outputCreditsPer1m: entry.costOutputPer1m }
-            : modelPricing,
+        upstreamPricing: entryOverrideComplete ? entryOverridePricing : modelPricing,
+        poolEffectivePricing,
+        modelId: model.id,
+        servedPublicModelId: model.publicModelId,
+        modelContextLength: model.contextLength,
+        imageTokenAllowance: model.imageTokenAllowance,
         supportsTools: entry.supportsTools,
         supportsParallelTools: entry.supportsParallelTools,
         supportsReasoning: entry.supportsReasoning,
         reasoningEchoRequired: entry.reasoningEchoRequired,
-        supportsVision: entry.supportsVision,
+        supportsVision: poolVision(entry.supportsVision),
         usageInStream: entry.usageInStream,
         maxOutputTokens: entry.maxOutputTokens ?? null,
         apiFormat: entry.apiFormat,
@@ -488,10 +620,17 @@ function buildCandidates(
       supportsParallelTools: true,
       supportsReasoning: claims.supportsReasoning,
       reasoningEchoRequired: false,
-      supportsVision: claims.supportsVision,
+      supportsVision: poolVision(claims.supportsVision),
       usageInStream: true,
       maxOutputTokens: null,
       apiFormat: 'openai' as const,
+    };
+    const routeIdentity = {
+      poolEffectivePricing: modelPricing,
+      modelId: model.id,
+      servedPublicModelId: model.publicModelId,
+      modelContextLength: model.contextLength,
+      imageTokenAllowance: model.imageTokenAllowance,
     };
     const primary = snapshot.providers.get(model.providerId);
     if (primary && primary.status === 'active') {
@@ -506,6 +645,7 @@ function buildCandidates(
           weight: 100,
           ttfbTimeoutMs: null,
           upstreamPricing: modelPricing,
+          ...routeIdentity,
           ...legacyMatrix,
         });
       }
@@ -525,6 +665,7 @@ function buildCandidates(
             weight: 100,
             ttfbTimeoutMs: null,
             upstreamPricing: modelPricing,
+            ...routeIdentity,
             ...legacyMatrix,
           });
         }
@@ -554,9 +695,9 @@ function buildCandidates(
 }
 
 /** Weighted random permutation of one equal-priority group. */
-function weightedShuffle(candidates: RouteCandidate[], rng: () => number): RouteCandidate[] {
+function weightedShuffle<T extends { weight: number }>(candidates: T[], rng: () => number): T[] {
   const remaining = [...candidates];
-  const ordered: RouteCandidate[] = [];
+  const ordered: T[] = [];
 
   while (remaining.length > 0) {
     if (remaining.length === 1) {
@@ -638,7 +779,78 @@ export async function routableModelIds(): Promise<{ ids: Set<string>; snapshotAt
       ids.add(model.publicModelId);
     }
   }
+  for (const pool of snapshot.modelPools.values()) {
+    if (pool.status !== 'active') continue;
+    const build = buildPoolCandidateGroups(snapshot, pool, [], undefined, () => 0, false);
+    if (build.groups.length > 0) ids.add(pool.slug);
+  }
   return { ids, snapshotAt: snapshot.loadedAt };
+}
+
+export interface RoutablePoolEntry {
+  slug: string;
+  displayName: string;
+  inputCreditsPer1m: number;
+  outputCreditsPer1m: number;
+  /** Smallest eligible member context, for model listings. */
+  contextLength: number;
+  capabilities: string[];
+}
+
+/** Active pools with at least one member candidate after no-loss rule 1, for /v1/models. */
+export async function routablePools(): Promise<{ entries: RoutablePoolEntry[]; snapshotAt: number }> {
+  const snapshot = await getSnapshot();
+  const entries: RoutablePoolEntry[] = [];
+  const pools = [...snapshot.modelPools.values()].sort(
+    (a, b) => a.sortOrder - b.sortOrder || a.slug.localeCompare(b.slug),
+  );
+  for (const pool of pools) {
+    if (pool.status !== 'active') continue;
+    const build = buildPoolCandidateGroups(snapshot, pool, [], undefined, () => 0, false);
+    if (build.groups.length === 0) continue;
+    const contexts = build.groups.map((group) => group.model.contextLength);
+    const capabilities = new Set<string>();
+    for (const group of build.groups) {
+      for (const capability of group.model.capabilities) capabilities.add(capability);
+    }
+    entries.push({
+      slug: pool.slug,
+      displayName: pool.displayName,
+      inputCreditsPer1m: pool.inputCreditsPer1m,
+      outputCreditsPer1m: pool.outputCreditsPer1m,
+      contextLength: Math.min(...contexts),
+      capabilities: [...capabilities],
+    });
+  }
+  return { entries, snapshotAt: snapshot.loadedAt };
+}
+
+/** Resolve a model's sell pricing from the snapshot (used for the synthetic Anthropic alias listing). */
+export async function findSnapshotModelPricing(
+  publicModelId: string,
+): Promise<{ inputCreditsPer1m: number; outputCreditsPer1m: number } | null> {
+  const snapshot = await getSnapshot();
+  const model = findModel(snapshot, publicModelId);
+  if (!model) return null;
+  return {
+    inputCreditsPer1m: model.inputCreditsPer1m,
+    outputCreditsPer1m: model.outputCreditsPer1m,
+  };
+}
+
+/**
+ * Pool id for an active pool-slug request (model public ids win over pool slugs), or null.
+ * Used by HTTP handlers to build the caller-computed sticky key before startCompletion.
+ */
+export async function resolveActivePoolId(publicModelId: string): Promise<string | null> {
+  try {
+    const snapshot = await getSnapshot();
+    if (findModel(snapshot, publicModelId)) return null;
+    const pool = snapshot.modelPoolsByNormalizedSlug.get(normalizeModelId(publicModelId));
+    return pool && pool.status === 'active' ? pool.id : null;
+  } catch {
+    return null;
+  }
 }
 
 export interface RoutePlanOptions {
@@ -649,14 +861,21 @@ export interface RoutePlanOptions {
    * serve every one of them are filtered out (Phase 4 / D9).
    */
   requiredCapabilities?: readonly RequiredCapability[];
+  /** Estimated prompt tokens; pool candidates whose member context is smaller are dropped. */
+  promptTokens?: number;
+  /** Full caller-computed sticky key; only consulted for active pool-slug plans. */
+  stickyKey?: string;
 }
 
 export interface RoutePlan {
-  modelId: string;
+  modelId: string | null;
+  /** Pool id/slug for pool-slug requests; null for model-id requests. */
+  poolId: string | null;
+  poolSlug: string | null;
   contextLength: number;
   pricing: RoutePricing;
   deprecationWarning: string | null;
-  /** Capability-filtered candidates before any circuit check. */
+  /** Capability/context-filtered candidates before any circuit check. */
   candidateCount: number;
   /**
    * Required capabilities that no eligible candidate supports. Non-empty means
@@ -664,6 +883,16 @@ export interface RoutePlan {
    * provider/configuration 503.
    */
   unsupportedCapabilities: RequiredCapability[];
+  /** Pool's configured attempt limit; undefined keeps MAX_POOL_ATTEMPTS for model routes. */
+  maxAttempts?: number;
+  /** Pool sticky TTL (seconds) for post-serve sticky writes; absent on model routes. */
+  poolStickyTtlSeconds?: number;
+  /** Pool share window (minutes) for post-serve share-counter increments; absent on model routes. */
+  poolShareWindowMinutes?: number;
+  /** Pool request with zero candidates because every member failed only the context filter. */
+  promptTooLong: boolean;
+  /** Largest image allowance among eligible vision candidates (0 when none/model route). */
+  maxImageTokenAllowance: number;
   /** Next candidate whose circuit admits this request, or null when exhausted. */
   next(): Promise<ResolvedRoute | null>;
   /** Earliest reopen time among circuits skipped so far, in ms. */
@@ -679,9 +908,290 @@ function normalizeRequiredCapabilities(
 
 export type CreateRoutePlanResult = { kind: 'not_found' } | { kind: 'ok'; plan: RoutePlan };
 
+type PoolExclusionReason = 'cost_unknown' | 'cost_above_limit' | 'context';
+
+interface PoolCandidateGroup {
+  model: RouterModelSource;
+  candidates: RouteCandidate[];
+}
+
+interface PoolCandidateBuild {
+  /** Members with at least one candidate after cost and prompt-context filters, with ordered candidates. */
+  groups: PoolCandidateGroup[];
+  /** Largest eligible member context (used by the plan/listing contract). */
+  contextLength: number;
+  maxImageTokenAllowance: number;
+  promptTooLong: boolean;
+  /** Required capabilities no active member can serve (carried to the pool plan when no candidates remain). */
+  unsupportedCapabilities: RequiredCapability[];
+}
+
+/** Build and filter one active member's candidates for a pool request. */
+function buildPoolCandidateGroups(
+  snapshot: RouterSnapshot,
+  pool: RouterModelPoolSource,
+  required: readonly RequiredCapability[],
+  promptTokens: number | undefined,
+  rng: () => number,
+  logExclusions: boolean,
+): PoolCandidateBuild {
+  const usePool = poolEnabled();
+  const activeMembers = [...snapshot.byModelId.values()].filter(
+    (model) => model.poolId === pool.id && model.status === 'active',
+  );
+  const logged = new Set<string>();
+  const logExclusion = (modelId: string, reason: PoolExclusionReason) => {
+    if (!logExclusions) return;
+    const key = `${modelId}:${reason}`;
+    if (logged.has(key)) return;
+    logged.add(key);
+    console.info('[metrics] pool_member_excluded', { poolId: pool.id, modelId, reason });
+  };
+
+  const groups: PoolCandidateGroup[] = [];
+  const unsupported = new Set<RequiredCapability>();
+  let anyCapabilityCandidate = false;
+  let contextLength = 0;
+  let maxImageTokenAllowance = 0;
+  let contextDropped = false;
+
+  for (const member of activeMembers) {
+    const build = buildCandidates(snapshot, member, usePool, required, { poolRequest: true });
+    if (build.candidates.length > 0) anyCapabilityCandidate = true;
+    for (const capability of build.unsupportedCapabilities) unsupported.add(capability);
+    const keptAfterCost: RouteCandidate[] = [];
+    for (const candidate of build.candidates) {
+      const effective = candidate.poolEffectivePricing;
+      if (!effective) {
+        logExclusion(member.id, 'cost_unknown');
+        continue;
+      }
+      if (
+        exceedsPoolCostLimit(
+          effective.inputCreditsPer1m,
+          pool.inputCreditsPer1m,
+          pool.floorEnabled,
+          pool.marginFloorBps,
+        ) ||
+        exceedsPoolCostLimit(
+          effective.outputCreditsPer1m,
+          pool.outputCreditsPer1m,
+          pool.floorEnabled,
+          pool.marginFloorBps,
+        ) ||
+        exceedsPoolCostLimit(
+          effective.cachedInputCreditsPer1m ?? effective.inputCreditsPer1m,
+          pool.cachedInputCreditsPer1m ?? pool.inputCreditsPer1m,
+          pool.floorEnabled,
+          pool.marginFloorBps,
+        )
+      ) {
+        logExclusion(member.id, 'cost_above_limit');
+        continue;
+      }
+      keptAfterCost.push(candidate);
+    }
+    if (keptAfterCost.length === 0) continue;
+
+    contextLength = Math.max(contextLength, member.contextLength);
+    // Rule b: a member whose model context is below the estimated prompt cannot serve this prompt.
+    if (promptTokens !== undefined && member.contextLength < promptTokens) {
+      logExclusion(member.id, 'context');
+      contextDropped = true;
+      continue;
+    }
+
+    const ordered = orderCandidates(keptAfterCost, rng);
+    groups.push({ model: member, candidates: ordered });
+    for (const candidate of ordered) {
+      if (candidate.supportsVision && member.imageTokenAllowance != null) {
+        maxImageTokenAllowance = Math.max(maxImageTokenAllowance, member.imageTokenAllowance);
+      }
+    }
+  }
+
+  // At least one cost/capability-eligible member was dropped only for context and no candidate
+  // remains (other members may have been dropped for cost without hiding this refusal).
+  const promptTooLong = groups.length === 0 && contextDropped;
+  const unsupportedCapabilities =
+    groups.length === 0 && !anyCapabilityCandidate ? [...unsupported] : [];
+
+  return { groups, contextLength, maxImageTokenAllowance, promptTooLong, unsupportedCapabilities };
+}
+
 /**
- * Build a per-request route plan from the in-memory snapshot (Pooling Phase 1D).
- * Never touches the database once a snapshot is loaded.
+ * Two-level pool model order: primary (pool_weight > 0) then overflow (weight <= 0).
+ * On a vision request, each level is split into vision-capable and text-only model groups so
+ * callers can round-robin all vision-capable models before any text-only model.
+ */
+function orderPoolGroups(
+  groups: PoolCandidateGroup[],
+  rng: () => number,
+  visionRequest: boolean,
+  state: {
+    overCapModelIds: ReadonlySet<string>;
+    stickyModelId: string | null;
+  } = { overCapModelIds: new Set<string>(), stickyModelId: null },
+): {
+  primary: { vision: PoolCandidateGroup[]; textOnly: PoolCandidateGroup[] };
+  overflow: { vision: PoolCandidateGroup[]; textOnly: PoolCandidateGroup[] };
+} {
+  const { overCapModelIds, stickyModelId } = state;
+  const shuffleGroups = (subset: PoolCandidateGroup[]) => {
+    const sticky =
+      stickyModelId && !overCapModelIds.has(stickyModelId)
+        ? subset.find((group) => group.model.id === stickyModelId)
+        : undefined;
+    const remaining = sticky ? subset.filter((group) => group !== sticky) : subset;
+    return [
+      ...(sticky ? [sticky] : []),
+      ...weightedShuffle(
+        remaining.map((group) => ({ weight: group.model.poolWeight, group })),
+        rng,
+      ).map((entry) => entry.group),
+    ];
+  };
+  const orderLevel = (subset: PoolCandidateGroup[]) => {
+    if (!visionRequest) return { vision: [] as PoolCandidateGroup[], textOnly: shuffleGroups(subset) };
+    const vision = subset.filter((group) => group.candidates.some((candidate) => candidate.supportsVision));
+    const visionSet = new Set(vision);
+    const textOnly = subset.filter((group) => !visionSet.has(group));
+    return { vision: shuffleGroups(vision), textOnly: shuffleGroups(textOnly) };
+  };
+  // Over-cap members move to overflow (after all primary members); the cap only changes order.
+  return {
+    primary: orderLevel(
+      groups.filter((group) => group.model.poolWeight > 0 && !overCapModelIds.has(group.model.id)),
+    ),
+    overflow: orderLevel(
+      groups.filter((group) => group.model.poolWeight <= 0 || overCapModelIds.has(group.model.id)),
+    ),
+  };
+}
+
+/** Round-robin across models in model order, so attempt 2 is a different model whenever one exists. */
+function roundRobinCandidates(groups: PoolCandidateGroup[]): RouteCandidate[] {
+  const ordered: RouteCandidate[] = [];
+  const maxLength = Math.max(0, ...groups.map((group) => group.candidates.length));
+  for (let index = 0; index < maxLength; index += 1) {
+    for (const group of groups) {
+      const candidate = group.candidates[index];
+      if (candidate) ordered.push(candidate);
+    }
+  }
+  return ordered;
+}
+
+function assemblePlan(params: {
+  modelId: string | null;
+  poolId: string | null;
+  poolSlug: string | null;
+  contextLength: number;
+  pricing: RoutePricing;
+  deprecationWarning: string | null;
+  ordered: RouteCandidate[];
+  unsupportedCapabilities: RequiredCapability[];
+  maxAttempts?: number;
+  poolStickyTtlSeconds?: number;
+  poolShareWindowMinutes?: number;
+  promptTooLong: boolean;
+  maxImageTokenAllowance: number;
+}): RoutePlan {
+  let cursor = 0;
+  let returned = 0;
+  let nextCalls = 0;
+  let lastResortUsed = false;
+  let earliestRetryMs: number | null = null;
+
+  const toRoute = (candidate: RouteCandidate, attemptIndex: number, isTrial: boolean): ResolvedRoute => ({
+    providerName: candidate.providerName,
+    baseUrl: candidate.baseUrl,
+    credential: candidate.credential,
+    providerModelId: candidate.providerModelId,
+    modelId: candidate.modelId,
+    servedPublicModelId: candidate.servedPublicModelId,
+    poolId: params.poolId,
+    contextLength: candidate.modelContextLength,
+    pricing: params.pricing,
+    upstreamPricing: params.poolId ? candidate.poolEffectivePricing : candidate.upstreamPricing,
+    providerId: candidate.providerId,
+    isUsingFallback: attemptIndex > 0,
+    deprecationWarning: params.deprecationWarning,
+    attemptIndex,
+    isTrial,
+    keyCount: candidate.keyCount,
+    ttfbTimeoutMs: candidate.ttfbTimeoutMs,
+    supportsTools: candidate.supportsTools,
+    supportsParallelTools: candidate.supportsParallelTools,
+    supportsReasoning: candidate.supportsReasoning,
+    reasoningEchoRequired: candidate.reasoningEchoRequired,
+    supportsVision: candidate.supportsVision,
+    usageInStream: candidate.usageInStream,
+    maxOutputTokens: candidate.maxOutputTokens,
+    apiFormat: candidate.apiFormat,
+    supportsRequiredToolChoice: supportsRequiredToolChoice(candidate),
+  });
+
+  return {
+    modelId: params.modelId,
+    poolId: params.poolId,
+    poolSlug: params.poolSlug,
+    contextLength: params.contextLength,
+    pricing: params.pricing,
+    deprecationWarning: params.deprecationWarning,
+    candidateCount: params.ordered.length,
+    unsupportedCapabilities: params.unsupportedCapabilities,
+    maxAttempts: params.maxAttempts,
+    poolStickyTtlSeconds: params.poolStickyTtlSeconds,
+    poolShareWindowMinutes: params.poolShareWindowMinutes,
+    promptTooLong: params.promptTooLong,
+    maxImageTokenAllowance: params.maxImageTokenAllowance,
+    async next(): Promise<ResolvedRoute | null> {
+      const isFirstCall = nextCalls === 0;
+      nextCalls += 1;
+      const blocked: { candidate: RouteCandidate; retryAfterMs: number | null }[] = [];
+
+      while (cursor < params.ordered.length) {
+        const candidate = params.ordered[cursor++]!;
+        const check = await checkCircuit(candidate.providerId, candidate.providerModelId);
+        if (check.open) {
+          if (check.retryAfterMs != null && check.retryAfterMs > 0) {
+            earliestRetryMs =
+              earliestRetryMs == null
+                ? check.retryAfterMs
+                : Math.min(earliestRetryMs, check.retryAfterMs);
+          }
+          blocked.push({ candidate, retryAfterMs: check.retryAfterMs });
+          continue;
+        }
+        return toRoute(candidate, returned++, check.isTrial);
+      }
+
+      // CB_LAST_RESORT may probe any ordered candidate whose circuit reopens soonest, once,
+      // and only if the very first next() was blocked solely by open circuits. Candidates
+      // blocked because another request holds the trial have no reopen time and are never
+      // probed (D7: exactly one half-open trial).
+      const reopenable = blocked.filter((entry) => entry.retryAfterMs != null);
+      if (isFirstCall && !lastResortUsed && lastResortEnabled() && reopenable.length > 0) {
+        lastResortUsed = true;
+        let pick = reopenable[0]!;
+        for (const entry of reopenable) {
+          if (entry.retryAfterMs! < pick.retryAfterMs!) pick = entry;
+        }
+        return toRoute(pick.candidate, returned++, false);
+      }
+
+      return null;
+    },
+    retryAfterMs(): number | null {
+      return earliestRetryMs;
+    },
+  };
+}
+
+/**
+ * Build a per-request route plan from the in-memory snapshot (Pooling Phase 1D/2).
+ * A model id always wins; otherwise an active pool slug builds a member pool plan.
  */
 export async function createRoutePlan(
   publicModelId: string,
@@ -689,10 +1199,84 @@ export async function createRoutePlan(
 ): Promise<CreateRoutePlanResult> {
   const snapshot = await getSnapshot();
   const requested = findModel(snapshot, publicModelId);
-  if (!requested || requested.status === 'inactive') return { kind: 'not_found' };
-
   const usePool = poolEnabled();
   const required = normalizeRequiredCapabilities(opts.requiredCapabilities);
+  const rng = opts.rng ?? Math.random;
+
+  if (!requested) {
+    const pool = snapshot.modelPoolsByNormalizedSlug.get(normalizeModelId(publicModelId));
+    if (!pool || pool.status !== 'active') return { kind: 'not_found' };
+    const build = buildPoolCandidateGroups(snapshot, pool, required, opts.promptTokens, rng, true);
+    const activeMembers = [...snapshot.byModelId.values()].filter(
+      (member) => member.poolId === pool.id && member.status === 'active',
+    );
+    const needsShareState = activeMembers.some((member) => member.poolMaxShareBps != null);
+    const [shareCounts, stickyModelId] = await Promise.all([
+      needsShareState
+        ? readPoolShareCounts({
+            poolId: pool.id,
+            modelIds: activeMembers.map((member) => member.id),
+            shareWindowMinutes: pool.shareWindowMinutes,
+          })
+        : Promise.resolve(null),
+      opts.stickyKey && pool.stickyTtlSeconds > 0
+        ? readStickyModel(opts.stickyKey)
+        : Promise.resolve(null),
+    ]);
+    const overCapModelIds = new Set<string>();
+    if (shareCounts) {
+      for (const member of activeMembers) {
+        if (member.poolMaxShareBps == null) continue;
+        if (
+          isPoolMemberOverShareCap({
+            memberCount: shareCounts.byModel[member.id] ?? 0,
+            poolTotal: shareCounts.total,
+            maxShareBps: member.poolMaxShareBps,
+            minSample: pool.shareMinSample,
+          })
+        ) {
+          overCapModelIds.add(member.id);
+        }
+      }
+    }
+    const orderedGroups = orderPoolGroups(build.groups, rng, required.includes('vision'), {
+      overCapModelIds,
+      stickyModelId,
+    });
+    // Round-robin each level separately; within a level all vision-capable models' candidates run
+    // before any text-only model candidate. Overflow candidates are strictly after primary candidates.
+    // Note: CB_LAST_RESORT may still probe any ordered candidate whose circuit reopens soonest.
+    const ordered = [
+      ...roundRobinCandidates(orderedGroups.primary.vision),
+      ...roundRobinCandidates(orderedGroups.primary.textOnly),
+      ...roundRobinCandidates(orderedGroups.overflow.vision),
+      ...roundRobinCandidates(orderedGroups.overflow.textOnly),
+    ];
+    return {
+      kind: 'ok',
+      plan: assemblePlan({
+        modelId: null,
+        poolId: pool.id,
+        poolSlug: pool.slug,
+        contextLength: build.contextLength,
+        pricing: {
+          inputCreditsPer1m: pool.inputCreditsPer1m,
+          outputCreditsPer1m: pool.outputCreditsPer1m,
+          cachedInputCreditsPer1m: pool.cachedInputCreditsPer1m,
+        },
+        deprecationWarning: null,
+        ordered,
+        unsupportedCapabilities: build.unsupportedCapabilities,
+        maxAttempts: pool.maxAttempts,
+        poolStickyTtlSeconds: pool.stickyTtlSeconds,
+        poolShareWindowMinutes: pool.shareWindowMinutes,
+        promptTooLong: build.promptTooLong,
+        maxImageTokenAllowance: build.maxImageTokenAllowance,
+      }),
+    };
+  }
+  if (requested.status === 'inactive') return { kind: 'not_found' };
+
   let effective = requested;
   let build = buildCandidates(snapshot, requested, usePool, required);
   let deprecationWarning =
@@ -720,97 +1304,28 @@ export async function createRoutePlan(
     }
   }
 
-  const ordered = orderCandidates(build.candidates, opts.rng ?? Math.random);
-  const modelId = effective.id;
-  const contextLength = effective.contextLength;
+  const ordered = orderCandidates(build.candidates, rng);
   const pricing: RoutePricing = {
     inputCreditsPer1m: effective.inputCreditsPer1m,
     outputCreditsPer1m: effective.outputCreditsPer1m,
+    cachedInputCreditsPer1m: effective.cachedInputCreditsPer1m,
   };
 
-  let cursor = 0;
-  let returned = 0;
-  let nextCalls = 0;
-  let lastResortUsed = false;
-  let earliestRetryMs: number | null = null;
-
-  const toRoute = (candidate: RouteCandidate, attemptIndex: number, isTrial: boolean): ResolvedRoute => ({
-    providerName: candidate.providerName,
-    baseUrl: candidate.baseUrl,
-    credential: candidate.credential,
-    providerModelId: candidate.providerModelId,
-    modelId,
-    contextLength,
-    pricing,
-    upstreamPricing: candidate.upstreamPricing,
-    providerId: candidate.providerId,
-    isUsingFallback: attemptIndex > 0,
-    deprecationWarning,
-    attemptIndex,
-    isTrial,
-    keyCount: candidate.keyCount,
-    ttfbTimeoutMs: candidate.ttfbTimeoutMs,
-    supportsTools: candidate.supportsTools,
-    supportsParallelTools: candidate.supportsParallelTools,
-    supportsReasoning: candidate.supportsReasoning,
-    reasoningEchoRequired: candidate.reasoningEchoRequired,
-    supportsVision: candidate.supportsVision,
-    usageInStream: candidate.usageInStream,
-    maxOutputTokens: candidate.maxOutputTokens,
-    apiFormat: candidate.apiFormat,
-    supportsRequiredToolChoice: supportsRequiredToolChoice(candidate),
-  });
-
-  const plan: RoutePlan = {
-    modelId,
-    contextLength,
-    pricing,
-    deprecationWarning,
-    candidateCount: ordered.length,
-    unsupportedCapabilities: build.unsupportedCapabilities,
-    async next(): Promise<ResolvedRoute | null> {
-      const isFirstCall = nextCalls === 0;
-      nextCalls += 1;
-      const blocked: { candidate: RouteCandidate; retryAfterMs: number | null }[] = [];
-
-      while (cursor < ordered.length) {
-        const candidate = ordered[cursor++]!;
-        const check = await checkCircuit(candidate.providerId, candidate.providerModelId);
-        if (check.open) {
-          if (check.retryAfterMs != null && check.retryAfterMs > 0) {
-            earliestRetryMs =
-              earliestRetryMs == null
-                ? check.retryAfterMs
-                : Math.min(earliestRetryMs, check.retryAfterMs);
-          }
-          blocked.push({ candidate, retryAfterMs: check.retryAfterMs });
-          continue;
-        }
-        return toRoute(candidate, returned++, check.isTrial);
-      }
-
-      // CB_LAST_RESORT: probe the circuit that reopens soonest, once, and only if
-      // the very first next() was blocked solely by open circuits. Candidates
-      // blocked because another request holds the trial have no reopen time and
-      // are never probed (D7: exactly one half-open trial).
-      const reopenable = blocked.filter((entry) => entry.retryAfterMs != null);
-      if (isFirstCall && !lastResortUsed && lastResortEnabled() && reopenable.length > 0) {
-        lastResortUsed = true;
-        let pick = reopenable[0]!;
-        for (const entry of reopenable) {
-          if (entry.retryAfterMs! < pick.retryAfterMs!) pick = entry;
-        }
-        return toRoute(pick.candidate, returned++, false);
-      }
-
-      return null;
-    },
-    retryAfterMs(): number | null {
-      return earliestRetryMs;
-    },
+  return {
+    kind: 'ok',
+    plan: assemblePlan({
+      modelId: effective.id,
+      poolId: null,
+      poolSlug: null,
+      contextLength: effective.contextLength,
+      pricing,
+      deprecationWarning,
+      ordered,
+      unsupportedCapabilities: build.unsupportedCapabilities,
+      promptTooLong: false,
+      maxImageTokenAllowance: 0,
+    }),
   };
-
-  return { kind: 'ok', plan };
 }
 
 export interface UpstreamRequest {

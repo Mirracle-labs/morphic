@@ -17,6 +17,7 @@ const FORWARD_REQUEST_HEADERS = [
   'x-forwarded-for',
   'cf-connecting-ip',
   'user-agent',
+  'x-session-id',
 ];
 
 const PASSTHROUGH_RESPONSE_HEADERS = [
@@ -25,6 +26,8 @@ const PASSTHROUGH_RESPONSE_HEADERS = [
   'x-ratelimit-remaining-requests',
   'retry-after',
   'x-morphic-warning',
+  'x-morphic-served-model',
+  'x-morphic-charge',
 ];
 
 const SSE_HEADERS = {

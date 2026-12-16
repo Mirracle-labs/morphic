@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { estimatePromptTokens } from '@morphic/shared/credits';
+import { clampCachedTokens, estimatePromptTokens } from '@morphic/shared/credits';
+import { readCachedTokensFromUsage } from '../openai-usage';
 import type {
   AnthropicMessageResponse,
   AnthropicResponseBlock,
@@ -55,9 +56,20 @@ function parseToolInput(raw: unknown, toolName: string): Record<string, unknown>
 
 function usageFrom(raw: unknown, fallbackPrompt: number, fallbackOutput: number): AnthropicUsage {
   const usage = isObject(raw) ? raw : {};
+  const promptTokens =
+    typeof usage.prompt_tokens === 'number' && Number.isFinite(usage.prompt_tokens)
+      ? Math.max(0, Math.trunc(usage.prompt_tokens))
+      : Math.max(0, Math.trunc(fallbackPrompt));
+  const cachedTokens = clampCachedTokens(promptTokens, readCachedTokensFromUsage(usage));
+  const outputTokens =
+    typeof usage.completion_tokens === 'number' && Number.isFinite(usage.completion_tokens)
+      ? Math.max(0, Math.trunc(usage.completion_tokens))
+      : Math.max(0, Math.trunc(fallbackOutput));
   return {
-    input_tokens: typeof usage.prompt_tokens === 'number' ? usage.prompt_tokens : fallbackPrompt,
-    output_tokens: typeof usage.completion_tokens === 'number' ? usage.completion_tokens : fallbackOutput,
+    // Anthropic input_tokens counts uncached input; cached reads are reported separately.
+    input_tokens: Math.max(0, promptTokens - cachedTokens),
+    output_tokens: outputTokens,
+    ...(cachedTokens > 0 ? { cache_read_input_tokens: cachedTokens } : {}),
   };
 }
 

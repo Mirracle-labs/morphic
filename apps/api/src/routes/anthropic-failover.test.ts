@@ -15,10 +15,11 @@ import { request as httpRequest, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { serve } from '@hono/node-server';
 import { db, schema as s } from '@morphic/db';
-import { grantCredits, reserve } from '@morphic/db/billing';
+import { grantCredits, grantEntitlement, reserve } from '@morphic/db/billing';
 import { eq, inArray } from 'drizzle-orm';
 import {
   contentChunk,
+  endSse,
   okCompletionBody,
   openSse,
   serveMode,
@@ -29,6 +30,13 @@ import {
   type MockUpstreamMode,
 } from '../test-helpers/mock-upstream';
 import type { CircuitStore } from '../domain/circuit-breaker';
+import {
+  buildPoolStickyKey,
+  createMemoryPoolStateStore,
+  readStickyModel,
+  setPoolStateStoreForTests,
+  writeStickyModel,
+} from '../domain/pool-state';
 
 process.env.ANTHROPIC_ENABLED = 'true';
 process.env.TEST_UPSTREAM_KEY = 'sk-test';
@@ -117,7 +125,12 @@ function createSpyStore(): SpyStore {
 
 // ── DB fixtures ─────────────────────────────────────────────────────────────
 
-const created = { providerIds: [] as string[], modelIds: [] as string[], poolIds: [] as string[] };
+const created = {
+  providerIds: [] as string[],
+  modelIds: [] as string[],
+  poolIds: [] as string[],
+  modelPoolIds: [] as string[],
+};
 
 async function mkUser(credits = 1_000_000) {
   const tag = uid();
@@ -166,6 +179,11 @@ async function mkModel(
     fallbackProviderId?: string | null;
     status?: 'active' | 'inactive' | 'deprecated';
     replacementModelAlias?: string | null;
+    poolId?: string | null;
+    contextLength?: number;
+    providerCost?: number | null;
+    cachedPrice?: number | null;
+    providerCostCached?: number | null;
   } = {},
 ) {
   const tag = uid();
@@ -177,16 +195,42 @@ async function mkModel(
       publicModelId: `p3anth-model-${tag}`,
       providerModelId: opts.providerModelId ?? `upstream/p3anth-${tag}`,
       displayName: 'P3ANTH',
-      contextLength: 8192,
+      contextLength: opts.contextLength ?? 8192,
       inputCreditsPer1m: 1_000_000,
       outputCreditsPer1m: 1_000_000,
+      cachedInputCreditsPer1m: opts.cachedPrice ?? null,
+      providerCostInputPer1m: opts.providerCost ?? null,
+      providerCostOutputPer1m: opts.providerCost ?? null,
+      providerCostCachedInputPer1m: opts.providerCostCached ?? null,
       status: opts.status ?? 'active',
       replacementModelAlias: opts.replacementModelAlias ?? null,
+      poolId: opts.poolId ?? null,
     })
     .returning();
   created.modelIds.push(model!.id);
   invalidateRouterCache();
   return model!;
+}
+
+async function mkModelPool(opts: {
+  inputCreditsPer1m?: number;
+  outputCreditsPer1m?: number;
+  cachedInputCreditsPer1m?: number | null;
+} = {}) {
+  const tag = uid();
+  const [pool] = await db
+    .insert(s.modelPools)
+    .values({
+      slug: `p3-${tag}`.slice(0, 32),
+      displayName: 'P3 Anthropic pool',
+      inputCreditsPer1m: opts.inputCreditsPer1m ?? 1_000_000,
+      outputCreditsPer1m: opts.outputCreditsPer1m ?? 1_000_000,
+      cachedInputCreditsPer1m: opts.cachedInputCreditsPer1m ?? null,
+    })
+    .returning();
+  created.modelPoolIds.push(pool!.id);
+  invalidateRouterCache();
+  return pool!;
 }
 
 async function mkPool(
@@ -197,6 +241,7 @@ async function mkPool(
     priority: number;
     costInputPer1m?: number | null;
     costOutputPer1m?: number | null;
+    costCachedInputPer1m?: number | null;
   },
 ) {
   const [row] = await db
@@ -210,6 +255,7 @@ async function mkPool(
       isEnabled: true,
       costInputPer1m: opts.costInputPer1m ?? null,
       costOutputPer1m: opts.costOutputPer1m ?? null,
+      costCachedInputPer1m: opts.costCachedInputPer1m ?? null,
     })
     .returning();
   created.poolIds.push(row!.id);
@@ -235,6 +281,9 @@ after(async () => {
   }
   if (created.modelIds.length) {
     await db.delete(s.models).where(inArray(s.models.id, created.modelIds));
+  }
+  if (created.modelPoolIds.length) {
+    await db.delete(s.modelPools).where(inArray(s.modelPools.id, created.modelPoolIds));
   }
   if (created.providerIds.length) {
     await db.delete(s.providers).where(inArray(s.providers.id, created.providerIds));
@@ -502,8 +551,8 @@ test('Phase3: primary 500 fails over to the fallback and settles at the served r
   assert.equal(usage.creditsConsumed, 5);
   // Upstream cost must use the served fallback pool entry's override (2x model-level).
   assert.equal(usage.upstreamCostCredits, 10);
-  // Observed, not fixed: `settle()` does not pass a provider id, so this column stays null.
-  assert.equal(usage.providerId, null);
+  assert.equal(usage.providerId, fallback.id, 'settle records the served provider id');
+  assert.equal(usage.poolId, null, 'a model-id request has no pool id');
 });
 
 test('Phase3: all candidates exhausted returns the terminal Anthropic envelope (500 api_error)', async () => {
@@ -664,7 +713,7 @@ test('Phase3: an upstream cut mid-stream is partial by default and error when re
     const partial = await usageRow(first.user.id);
     assert.equal(partial.status, 'partial');
     assert.ok(partial.creditsConsumed > 0);
-    assert.equal(partial.providerId, null);
+    assert.equal(partial.providerId, primary.id, 'partial settlement records the served provider');
 
     // Refund mode: the same break is not chargeable.
     process.env.PARTIAL_BILLING_UPSTREAM_BREAK = 'refund';
@@ -768,6 +817,47 @@ test('Phase3: a non-stream unusable body fails over to a valid fallback', async 
   assert.equal(log.attempts, 2);
   assert.deepEqual(log.failoverReasons, ['invalid_body']);
   assert.equal((await usageRow(user.id)).status, 'success');
+});
+
+test('Phase3: post-200 invalid body error row uses cached usage for upstream cost and stores cached_tokens', async () => {
+  const upstream = await startMockUpstream(async (_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(
+      JSON.stringify({
+        usage: {
+          prompt_tokens: 100,
+          completion_tokens: 50,
+          prompt_tokens_details: { cached_tokens: 80 },
+        },
+      }),
+    );
+  });
+  const provider = await mkProvider(upstream.baseUrl);
+  const model = await mkModel(provider.id, {
+    providerCost: 200_000,
+    providerCostCached: 100_000,
+  });
+  process.env.ANTHROPIC_DEFAULT_MODEL = model.publicModelId;
+  const { user, rawKey } = await mkUser();
+
+  await withUpstream(upstream, async () => {
+    const res = await messages(rawKey, {
+      model: 'claude-sonnet-4-5',
+      max_tokens: 500,
+      messages: userMsg,
+    });
+    assert.notEqual(res.status, 200);
+    await res.text();
+  });
+
+  await drainSettlements();
+  const usage = await usageRow(user.id);
+  assert.equal(usage.status, 'error');
+  assert.equal(usage.promptTokens, 100);
+  assert.equal(usage.cachedTokens, 80);
+  assert.equal(usage.completionTokens, 50);
+  assert.equal(usage.creditsConsumed, 0);
+  assert.equal(usage.upstreamCostCredits, 22);
 });
 
 // ── Real-socket client abort helper ─────────────────────────────────────────
@@ -942,5 +1032,603 @@ test('vision: /v1/messages answers for a model that cannot read the image, with 
   } finally {
     if (previousDefaultModel === undefined) delete process.env.ANTHROPIC_DEFAULT_MODEL;
     else process.env.ANTHROPIC_DEFAULT_MODEL = previousDefaultModel;
+  }
+});
+
+// ── Phase 2: pool alias routing through /v1/messages ────────────────────────
+
+test('Phase2: Anthropic pool request uses pool price, sets served header and keeps requested model', async () => {
+  const upstream = await startMockUpstream(async (req, res) => {
+    for await (const chunk of req) void chunk;
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(okCompletionBody('anthropic-pool-ok')));
+  });
+  const provider = await mkProvider(upstream.baseUrl);
+  const pool = await mkModelPool();
+  const member = await mkModel(provider.id, { poolId: pool.id, providerCost: 200_000 });
+  await mkPool(member.id, provider.id, { providerModelId: 'up/p3-pool', priority: 1 });
+  const { user, rawKey } = await mkUser();
+
+  const res = await withUpstream(upstream, async () =>
+    messages(rawKey, { model: pool.slug, max_tokens: 50, messages: userMsg }),
+  );
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('x-morphic-served-model'), member.publicModelId);
+  const body = (await res.json()) as { model: string; content: Array<{ text?: string }> };
+  assert.equal(body.model, pool.slug, 'Anthropic response model is what the client sent');
+  assert.equal(body.content[0]?.text, 'anthropic-pool-ok');
+
+  await drainSettlements();
+  const [usage] = await db.select().from(s.usageRecords).where(eq(s.usageRecords.userId, user.id));
+  assert.equal(usage!.creditsConsumed, 5);
+  assert.equal(usage!.upstreamCostCredits, 2);
+  assert.equal(usage!.modelId, member.id);
+  assert.equal(usage!.providerId, provider.id);
+  assert.equal(usage!.poolId, pool.id);
+});
+
+test('Phase2: Anthropic pool prompt too long returns 400 invalid_request_error without calling upstream', async () => {
+  let hits = 0;
+  const upstream = await startMockUpstream(async (_req, res) => {
+    hits += 1;
+    await serveMode(res, 'ok');
+  });
+  const provider = await mkProvider(upstream.baseUrl);
+  const pool = await mkModelPool();
+  const member = await mkModel(provider.id, { poolId: pool.id, providerCost: 200_000, contextLength: 1024 });
+  await mkPool(member.id, provider.id, { providerModelId: 'up/p3-long', priority: 1 });
+  const { rawKey } = await mkUser();
+
+  try {
+    const res = await messages(rawKey, {
+      model: pool.slug,
+      max_tokens: 20,
+      messages: [{ role: 'user', content: 'a'.repeat(6000) }],
+    });
+    assert.equal(res.status, 400);
+    const body = (await res.json()) as { type: string; error: { type: string; message: string } };
+    assert.equal(body.type, 'error');
+    assert.equal(body.error.type, 'invalid_request_error');
+    assert.match(body.error.message, /too long/i);
+    assert.equal(hits, 0);
+  } finally {
+    await upstream.close().catch(() => {});
+  }
+});
+
+test('Phase2: Anthropic broken-stream completion estimate counts reasoning text', async () => {
+  const upstream = await startMockUpstream(async (_req, res) => {
+    openSse(res);
+    writeSse(res, { choices: [{ delta: { reasoning_content: 'reasoning words that count toward completion tokens' } }] });
+    await delay(20);
+    if (!res.destroyed) res.destroy();
+  });
+  const provider = await mkProvider(upstream.baseUrl);
+  const model = await mkModel(provider.id);
+  process.env.ANTHROPIC_DEFAULT_MODEL = model.publicModelId;
+  const { user, rawKey } = await mkUser();
+
+  await withUpstream(upstream, async () => {
+    const res = await messages(rawKey, {
+      model: 'claude-sonnet-4-5',
+      max_tokens: 50,
+      stream: true,
+      messages: userMsg,
+    });
+    assert.equal(res.status, 200);
+    await res.text();
+  });
+
+  await drainSettlements();
+  const usage = await usageRow(user.id);
+  assert.ok(usage.completionTokens > 5, `reasoning text was estimated (got ${usage.completionTokens})`);
+  assert.equal(usage.status, 'partial');
+  assert.ok(usage.creditsConsumed > 0);
+});
+
+test('Phase2: Anthropic pool failover moves to another member and records served model, provider and pool', async () => {
+  const hits: string[] = [];
+  const upstream = await startMockUpstream(async (req, res) => {
+    const prefix = new URL(req.url ?? '/', 'http://mock').pathname.split('/')[1] ?? 'a';
+    hits.push(prefix);
+    if (hits.length === 1) {
+      res.writeHead(500, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'mock upstream' }));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(okCompletionBody('anth-pool-fallback')));
+  });
+  const providerA = await mkProvider(`${upstream.baseUrl}/a`);
+  const providerB = await mkProvider(`${upstream.baseUrl}/b`);
+  const pool = await mkModelPool();
+  const modelA = await mkModel(providerA.id, { poolId: pool.id, providerCost: 200_000 });
+  const modelB = await mkModel(providerB.id, { poolId: pool.id, providerCost: 200_000 });
+  await mkPool(modelA.id, providerA.id, { providerModelId: 'up/anth-a', priority: 1 });
+  await mkPool(modelB.id, providerB.id, { providerModelId: 'up/anth-b', priority: 1 });
+  const { user, rawKey } = await mkUser();
+
+  await withUpstream(upstream, async () => {
+    const res = await messages(rawKey, { model: pool.slug, max_tokens: 20, messages: userMsg });
+    assert.equal(res.status, 200);
+    assert.equal(hits.length, 2, 'the failed member fails over to the other member');
+    const firstWasA = hits[0] === 'a';
+    const servedProvider = firstWasA ? providerB : providerA;
+    const servedModel = firstWasA ? modelB : modelA;
+    assert.equal(res.headers.get('x-morphic-served-model'), servedModel.publicModelId);
+    const body = (await res.json()) as { content: Array<{ text?: string }> };
+    assert.equal(body.content[0]?.text, 'anth-pool-fallback');
+
+    await drainSettlements();
+    const [usage] = await db.select().from(s.usageRecords).where(eq(s.usageRecords.userId, user.id));
+    assert.equal(usage!.status, 'success');
+    assert.equal(usage!.creditsConsumed, 5);
+    assert.equal(usage!.upstreamCostCredits, 2);
+    assert.equal(usage!.modelId, servedModel.id);
+    assert.equal(usage!.providerId, servedProvider.id);
+    assert.equal(usage!.poolId, pool.id);
+  });
+});
+
+test('Phase2: Anthropic pool request max_tokens above HARD_RESERVE_CAP is clamped to the reserved cap', async () => {
+  let forwarded: Record<string, unknown> | null = null;
+  const upstream = await startMockUpstream(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    forwarded = JSON.parse(raw) as Record<string, unknown>;
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(okCompletionBody('anth-cap-ok')));
+  });
+  const provider = await mkProvider(upstream.baseUrl);
+  const pool = await mkModelPool();
+  const member = await mkModel(provider.id, { poolId: pool.id, providerCost: 200_000 });
+  await mkPool(member.id, provider.id, { providerModelId: 'up/anth-cap', priority: 1 });
+  const { rawKey } = await mkUser();
+  const previousCap = process.env.HARD_RESERVE_CAP;
+  process.env.HARD_RESERVE_CAP = '100';
+
+  try {
+    await withUpstream(upstream, async () => {
+      const res = await messages(rawKey, { model: pool.slug, max_tokens: 500, messages: userMsg });
+      assert.equal(res.status, 200);
+      await res.text();
+    });
+  } finally {
+    if (previousCap === undefined) delete process.env.HARD_RESERVE_CAP;
+    else process.env.HARD_RESERVE_CAP = previousCap;
+  }
+
+  assert.equal(forwarded!.max_tokens, 100, 'upstream cap is the reserved output cap, not the client max_tokens');
+  await drainSettlements();
+});
+
+// ── Phase 3: cached input rate on Anthropic Messages ─────────────────────────
+
+function cachedUsageCompletionBody() {
+  return {
+    id: 'mock-anth-cached',
+    object: 'chat.completion',
+    model: 'upstream/internal-model',
+    choices: [{ index: 0, message: { role: 'assistant', content: 'cached ok' }, finish_reason: 'stop' }],
+    usage: {
+      prompt_tokens: 100,
+      completion_tokens: 50,
+      total_tokens: 150,
+      prompt_tokens_details: { cached_tokens: 80 },
+    },
+  };
+}
+
+test('Phase3: Anthropic non-stream bills from OpenAI totals, reports cache_read_input_tokens and stores cached_tokens', async () => {
+  const upstream = await startMockUpstream(async (_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(cachedUsageCompletionBody()));
+  });
+  const provider = await mkProvider(upstream.baseUrl);
+  const model = await mkModel(provider.id, {
+    cachedPrice: 500_000,
+    providerCost: 200_000,
+    providerCostCached: 100_000,
+  });
+  process.env.ANTHROPIC_DEFAULT_MODEL = model.publicModelId;
+  const { user, rawKey } = await mkUser();
+
+  await withUpstream(upstream, async () => {
+    const res = await messages(rawKey, { model: 'claude-sonnet-4-5', max_tokens: 500, messages: userMsg });
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as {
+      usage: { input_tokens: number; output_tokens: number; cache_read_input_tokens?: number };
+    };
+    // Wire usage is not double-subtracted: input_tokens is the uncached remainder.
+    assert.deepEqual(body.usage, {
+      input_tokens: 20,
+      output_tokens: 50,
+      cache_read_input_tokens: 80,
+      charge_credits: 110,
+    });
+    assert.equal(res.headers.get('x-morphic-charge'), '110');
+  });
+
+  await drainSettlements();
+  const usage = await usageRow(user.id);
+  assert.equal(usage.promptTokens, 100);
+  assert.equal(usage.cachedTokens, 80);
+  assert.equal(usage.completionTokens, 50);
+  assert.equal(usage.creditsConsumed, 110);
+  assert.equal(usage.upstreamCostCredits, 22);
+});
+
+test('Phase3: Anthropic stream bills cached tokens and reports cache_read_input_tokens on message_delta', async () => {
+  const upstream = await startMockUpstream(async (_req, res) => {
+    openSse(res);
+    writeSse(res, contentChunk('cached stream'));
+    writeSse(res, {
+      choices: [],
+      usage: {
+        prompt_tokens: 100,
+        completion_tokens: 50,
+        prompt_tokens_details: { cached_tokens: 80 },
+      },
+    });
+    endSse(res);
+  });
+  const provider = await mkProvider(upstream.baseUrl);
+  const model = await mkModel(provider.id, {
+    cachedPrice: 500_000,
+    providerCost: 200_000,
+    providerCostCached: 100_000,
+  });
+  process.env.ANTHROPIC_DEFAULT_MODEL = model.publicModelId;
+  const { user, rawKey } = await mkUser();
+
+  await withUpstream(upstream, async () => {
+    const res = await messages(rawKey, {
+      model: 'claude-sonnet-4-5',
+      max_tokens: 500,
+      stream: true,
+      messages: userMsg,
+    });
+    assert.equal(res.status, 200);
+    const text = await res.text();
+    assert.match(text, /"cache_read_input_tokens":80/);
+    assert.match(text, /"output_tokens":50/);
+  });
+
+  await drainSettlements();
+  const usage = await usageRow(user.id);
+  assert.equal(usage.promptTokens, 100);
+  assert.equal(usage.cachedTokens, 80);
+  assert.equal(usage.completionTokens, 50);
+  assert.equal(usage.creditsConsumed, 110);
+  assert.equal(usage.upstreamCostCredits, 22);
+});
+
+test('Phase3: OpenAI and Anthropic bills are identical for the same upstream cached usage', async () => {
+  const upstream = await startMockUpstream(async (_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(cachedUsageCompletionBody()));
+  });
+  const provider = await mkProvider(upstream.baseUrl);
+  const model = await mkModel(provider.id, {
+    cachedPrice: 500_000,
+    providerCost: 200_000,
+    providerCostCached: 100_000,
+  });
+  process.env.ANTHROPIC_DEFAULT_MODEL = model.publicModelId;
+  const openaiUser = await mkUser();
+  const anthropicUser = await mkUser();
+
+  await withUpstream(upstream, async () => {
+    const openaiRes = await app.request('/v1/chat/completions', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${openaiUser.rawKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: model.publicModelId, messages: userMsg }),
+    });
+    assert.equal(openaiRes.status, 200);
+    await openaiRes.text();
+
+    const anthropicRes = await messages(anthropicUser.rawKey, {
+      model: 'claude-sonnet-4-5',
+      max_tokens: 500,
+      messages: userMsg,
+    });
+    assert.equal(anthropicRes.status, 200);
+    await anthropicRes.text();
+  });
+
+  await drainSettlements();
+  const openaiUsage = await usageRow(openaiUser.user.id);
+  const anthropicUsage = await usageRow(anthropicUser.user.id);
+  assert.equal(anthropicUsage.promptTokens, openaiUsage.promptTokens);
+  assert.equal(anthropicUsage.cachedTokens, openaiUsage.cachedTokens);
+  assert.equal(anthropicUsage.creditsConsumed, openaiUsage.creditsConsumed);
+  assert.equal(anthropicUsage.upstreamCostCredits, openaiUsage.upstreamCostCredits);
+  assert.equal(openaiUsage.creditsConsumed, 110);
+  assert.equal(openaiUsage.upstreamCostCredits, 22);
+});
+
+
+// ── Phase 4: share cap and sticky routing on Anthropic Messages ──────────────
+
+const anthropicRequestWithHeaders = (
+  path: string,
+  key: string,
+  body: unknown,
+  extraHeaders: Record<string, string> = {},
+) =>
+  app.request(path, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${key}`,
+      'Content-Type': 'application/json',
+      ...extraHeaders,
+    },
+    body: JSON.stringify(body),
+  });
+
+test('Phase4: same X-Session-Id hits the same member on a second Anthropic request', async () => {
+  const store = createMemoryPoolStateStore();
+  setPoolStateStoreForTests(store);
+  try {
+    const upstream = await startMockUpstream(async (_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(okCompletionBody('anth-sticky-ok')));
+    });
+    const providerA = await mkProvider(`${upstream.baseUrl}/a`);
+    const providerB = await mkProvider(`${upstream.baseUrl}/b`);
+    const pool = await mkModelPool();
+    const modelA = await mkModel(providerA.id, { poolId: pool.id, providerCost: 200_000 });
+    const modelB = await mkModel(providerB.id, { poolId: pool.id, providerCost: 200_000 });
+    await mkPool(modelA.id, providerA.id, { providerModelId: 'up/p4-aa', priority: 1 });
+    await mkPool(modelB.id, providerB.id, { providerModelId: 'up/p4-ab', priority: 1 });
+    const { rawKey, apiKeyId } = await mkUser();
+    const sessionId = 'p4-anth-session';
+    const originalRandom = Math.random;
+
+    try {
+      await withUpstream(upstream, async () => {
+        Math.random = () => 0;
+        const first = await anthropicRequestWithHeaders(
+          '/v1/messages',
+          rawKey,
+          { model: pool.slug, max_tokens: 20, messages: userMsg },
+          { 'x-session-id': sessionId },
+        );
+        assert.equal(first.status, 200);
+        const firstServed = first.headers.get('x-morphic-served-model');
+        assert.ok(firstServed);
+        await first.text();
+        await drainSettlements();
+
+        Math.random = () => 0.99;
+        const second = await anthropicRequestWithHeaders(
+          '/v1/messages',
+          rawKey,
+          { model: pool.slug, max_tokens: 20, messages: userMsg },
+          { 'x-session-id': sessionId },
+        );
+        assert.equal(second.status, 200);
+        assert.equal(second.headers.get('x-morphic-served-model'), firstServed);
+        await second.text();
+      });
+    } finally {
+      Math.random = originalRandom;
+    }
+
+    const stickyKey = buildPoolStickyKey({ poolId: pool.id, apiKeyId, sessionId })!;
+    const stored = await readStickyModel(stickyKey);
+    assert.ok(stored === modelA.id || stored === modelB.id);
+  } finally {
+    setPoolStateStoreForTests(null);
+  }
+});
+
+test('Phase4: Anthropic pool failover rewrites sticky to the served member', async () => {
+  const store = createMemoryPoolStateStore();
+  setPoolStateStoreForTests(store);
+  try {
+    const upstream = await startMockUpstream(async (req, res) => {
+      const prefix = new URL(req.url ?? '/', 'http://mock').pathname.split('/')[1] ?? 'a';
+      if (prefix === 'a') {
+        res.writeHead(500, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'mock upstream' }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(okCompletionBody('anth-failover-ok')));
+    });
+    const providerA = await mkProvider(`${upstream.baseUrl}/a`);
+    const providerB = await mkProvider(`${upstream.baseUrl}/b`);
+    const pool = await mkModelPool();
+    const modelA = await mkModel(providerA.id, { poolId: pool.id, providerCost: 200_000 });
+    const modelB = await mkModel(providerB.id, { poolId: pool.id, providerCost: 200_000 });
+    await mkPool(modelA.id, providerA.id, { providerModelId: 'up/p4-afa', priority: 1 });
+    await mkPool(modelB.id, providerB.id, { providerModelId: 'up/p4-afb', priority: 1 });
+    const { rawKey, apiKeyId } = await mkUser();
+    const sessionId = 'p4-anth-failover';
+    const stickyKey = buildPoolStickyKey({ poolId: pool.id, apiKeyId, sessionId })!;
+    await writeStickyModel(stickyKey, modelA.id, 60);
+
+    await withUpstream(upstream, async () => {
+      const res = await anthropicRequestWithHeaders(
+        '/v1/messages',
+        rawKey,
+        { model: pool.slug, max_tokens: 20, messages: userMsg },
+        { 'x-session-id': sessionId },
+      );
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get('x-morphic-served-model'), modelB.publicModelId);
+      await res.text();
+    });
+    await drainSettlements();
+    assert.equal(await readStickyModel(stickyKey), modelB.id);
+  } finally {
+    setPoolStateStoreForTests(null);
+  }
+});
+
+
+// ── Phase 5: reported charge equals stored credits_consumed ───────────────────
+
+const phase5AnthropicSsePayloads = (text: string): Record<string, unknown>[] =>
+  text
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith('data:'))
+    .map((line) => line.slice('data:'.length).trim())
+    .filter((payload) => payload !== '' && payload !== '[DONE]')
+    .map((payload) => JSON.parse(payload) as Record<string, unknown>);
+
+const phase5AnthropicCachedSse = async (_req: unknown, res: Parameters<Parameters<typeof startMockUpstream>[0]>[1]) => {
+  openSse(res);
+  writeSse(res, contentChunk('anth p5 cached stream'));
+  writeSse(res, {
+    choices: [],
+    usage: {
+      prompt_tokens: 100,
+      completion_tokens: 50,
+      prompt_tokens_details: { cached_tokens: 80 },
+    },
+  });
+  endSse(res);
+};
+
+test('Phase5: Anthropic non-stream reports usage.charge_credits and X-Morphic-Charge matching usage_records (model, pool, cached, unlimited)', async () => {
+  const upstream = await startMockUpstream(async (_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(cachedUsageCompletionBody()));
+  });
+  const provider = await mkProvider(upstream.baseUrl);
+  const cachedModel = await mkModel(provider.id, {
+    cachedPrice: 500_000,
+    providerCost: 200_000,
+    providerCostCached: 100_000,
+  });
+  const pool = await mkModelPool({ cachedInputCreditsPer1m: 500_000 });
+  const poolProvider = await mkProvider(upstream.baseUrl);
+  const member = await mkModel(poolProvider.id, {
+    poolId: pool.id,
+    providerCost: 200_000,
+    providerCostCached: 100_000,
+  });
+  await mkPool(member.id, poolProvider.id, { providerModelId: 'up/p5-anth-ns', priority: 1 });
+  const unlimitedProvider = await mkProvider(upstream.baseUrl);
+  const unlimitedModel = await mkModel(unlimitedProvider.id, { cachedPrice: 500_000 });
+
+  try {
+    await withUpstream(upstream, async () => {
+      const cases: Array<{
+        label: string;
+        requestedModel: string;
+        expected: number;
+        unlimited?: boolean;
+        poolId?: string;
+      }> = [
+        { label: 'model cached', requestedModel: cachedModel.publicModelId, expected: 110 },
+        { label: 'pool cached', requestedModel: pool.slug, expected: 110, poolId: pool.id },
+        { label: 'unlimited pass', requestedModel: unlimitedModel.publicModelId, expected: 0, unlimited: true },
+      ];
+      for (const item of cases) {
+        const { user, rawKey } = await mkUser(item.unlimited ? 0 : 1_000_000);
+        if (item.unlimited) {
+          await grantEntitlement({
+            userId: user.id,
+            allowance: 1_000_000,
+            modelId: unlimitedModel.id,
+            durationHours: 24,
+            source: 'admin',
+            unlimited: true,
+          });
+        }
+        const res = await messages(rawKey, {
+          model: item.requestedModel,
+          max_tokens: 500,
+          messages: userMsg,
+        });
+        assert.equal(res.status, 200, item.label);
+        const body = (await res.json()) as { usage?: { charge_credits?: number } };
+        const charge = body.usage?.charge_credits;
+        assert.equal(typeof charge, 'number', `${item.label}: usage.charge_credits`);
+        assert.equal(charge, item.expected, item.label);
+        assert.equal(res.headers.get('x-morphic-charge'), String(charge), `${item.label}: header`);
+        await drainSettlements();
+        const usage = await usageRow(user.id);
+        assert.equal(usage.creditsConsumed, charge, `${item.label}: reported equals stored`);
+        if (item.poolId) assert.equal(usage.poolId, item.poolId);
+      }
+    });
+  } finally {
+    await upstream.close().catch(() => {});
+  }
+});
+
+test('Phase5: Anthropic stream reports message_delta usage.charge_credits matching usage_records (model, pool, cached, unlimited)', async () => {
+  const upstream = await startMockUpstream(phase5AnthropicCachedSse);
+  const provider = await mkProvider(upstream.baseUrl);
+  const cachedModel = await mkModel(provider.id, {
+    cachedPrice: 500_000,
+    providerCost: 200_000,
+    providerCostCached: 100_000,
+  });
+  const pool = await mkModelPool({ cachedInputCreditsPer1m: 500_000 });
+  const poolProvider = await mkProvider(upstream.baseUrl);
+  const member = await mkModel(poolProvider.id, {
+    poolId: pool.id,
+    providerCost: 200_000,
+    providerCostCached: 100_000,
+  });
+  await mkPool(member.id, poolProvider.id, { providerModelId: 'up/p5-anth-stream', priority: 1 });
+  const unlimitedProvider = await mkProvider(upstream.baseUrl);
+  const unlimitedModel = await mkModel(unlimitedProvider.id, { cachedPrice: 500_000 });
+
+  try {
+    await withUpstream(upstream, async () => {
+      const cases: Array<{
+        label: string;
+        requestedModel: string;
+        expected: number;
+        unlimited?: boolean;
+        poolId?: string;
+      }> = [
+        { label: 'model cached', requestedModel: cachedModel.publicModelId, expected: 110 },
+        { label: 'pool cached', requestedModel: pool.slug, expected: 110, poolId: pool.id },
+        { label: 'unlimited pass', requestedModel: unlimitedModel.publicModelId, expected: 0, unlimited: true },
+      ];
+      for (const item of cases) {
+        const { user, rawKey } = await mkUser(item.unlimited ? 0 : 1_000_000);
+        if (item.unlimited) {
+          await grantEntitlement({
+            userId: user.id,
+            allowance: 1_000_000,
+            modelId: unlimitedModel.id,
+            durationHours: 24,
+            source: 'admin',
+            unlimited: true,
+          });
+        }
+        const res = await messages(rawKey, {
+          model: item.requestedModel,
+          max_tokens: 500,
+          stream: true,
+          messages: userMsg,
+        });
+        assert.equal(res.status, 200, item.label);
+        assert.equal(res.headers.get('x-morphic-charge'), null, `${item.label}: stream has no charge header`);
+        const text = await res.text();
+        const payloads = phase5AnthropicSsePayloads(text);
+        const delta = payloads.find((payload) => payload.type === 'message_delta') as
+          | { usage?: { charge_credits?: number } }
+          | undefined;
+        assert.ok(delta, `${item.label}: message_delta present`);
+        const charge = delta!.usage?.charge_credits;
+        assert.equal(charge, item.expected, item.label);
+        await drainSettlements();
+        const usage = await usageRow(user.id);
+        assert.equal(usage.creditsConsumed, charge, `${item.label}: reported equals stored`);
+        if (item.poolId) assert.equal(usage.poolId, item.poolId);
+      }
+    });
+  } finally {
+    await upstream.close().catch(() => {});
   }
 });

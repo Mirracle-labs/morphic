@@ -16,7 +16,7 @@ export default async function AdminModels() {
   const { t, locale } = await getServerTranslation();
   const en = locale === 'en';
 
-  const [models, providers, poolEntries] = await Promise.all([
+  const [models, providers, poolEntries, modelPools] = await Promise.all([
     db
       .select({
         id: s.models.id,
@@ -29,10 +29,15 @@ export default async function AdminModels() {
         capabilities: s.models.capabilities,
         inputCreditsPer1m: s.models.inputCreditsPer1m,
         outputCreditsPer1m: s.models.outputCreditsPer1m,
+        cachedInputCreditsPer1m: s.models.cachedInputCreditsPer1m,
         providerCostInputPer1m: s.models.providerCostInputPer1m,
         providerCostOutputPer1m: s.models.providerCostOutputPer1m,
+        providerCostCachedInputPer1m: s.models.providerCostCachedInputPer1m,
         status: s.models.status,
-        tier: s.models.tier,
+        poolId: s.models.poolId,
+        poolWeight: s.models.poolWeight,
+        poolMaxShareBps: s.models.poolMaxShareBps,
+        imageTokenAllowance: s.models.imageTokenAllowance,
         providerName: s.providers.name,
         fallbackProviderId: s.models.fallbackProviderId,
       })
@@ -70,6 +75,15 @@ export default async function AdminModels() {
       .innerJoin(s.models, eq(s.modelProviderPool.modelId, s.models.id))
       .innerJoin(s.providers, eq(s.modelProviderPool.providerId, s.providers.id))
       .orderBy(asc(s.models.publicModelId), asc(s.modelProviderPool.priority)),
+    db
+      .select({
+        id: s.modelPools.id,
+        slug: s.modelPools.slug,
+        displayName: s.modelPools.displayName,
+        status: s.modelPools.status,
+      })
+      .from(s.modelPools)
+      .orderBy(asc(s.modelPools.sortOrder), asc(s.modelPools.slug)),
   ]);
   const pool = poolEntries.map((r) => ({
     modelId: r.modelId,
@@ -79,6 +93,12 @@ export default async function AdminModels() {
   const ready = readyModelIds(models, providers, pool);
 
   const providerOptions = providers.map((p) => ({ id: p.id, name: p.name }));
+  const modelPoolOptions = modelPools.map((p) => ({
+    id: p.id,
+    slug: p.slug,
+    displayName: p.displayName,
+    status: p.status,
+  }));
   const poolModelOptions = models.map((m) => ({
     id: m.id,
     publicModelId: m.publicModelId,
@@ -107,7 +127,7 @@ export default async function AdminModels() {
             <Plus className="w-4 h-4 text-neutral-700" />
             <h2 className="text-sm font-heading font-bold text-neutral-950">{t.admin.models.addTitle}</h2>
           </div>
-          <AddModelForm providers={providerOptions} />
+          <AddModelForm providers={providerOptions} pools={modelPoolOptions} />
         </div>
       )}
 
@@ -115,6 +135,7 @@ export default async function AdminModels() {
       <ModelsTable
         models={models.map(({ fallbackProviderId: _f, ...m }) => ({ ...m, ready: ready.has(m.id) }))}
         providers={providerOptions}
+        pools={modelPoolOptions}
         canWrite={canWrite}
       />
 

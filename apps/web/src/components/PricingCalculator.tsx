@@ -6,7 +6,7 @@ import Link from 'next/link';
 import { motion, animate, useMotionValue, useTransform } from 'framer-motion';
 import { useTranslation } from '@/lib/i18n';
 import { ArrowRight } from 'lucide-react';
-import { BALANCE_CREDITS_PER_IDR, IDR_PER_1M_BASE_TOKENS, IDR_PER_USD } from '@morphic/shared/credits';
+import { BALANCE_CREDITS_PER_IDR, IDR_PER_1M_BASE_TOKENS } from '@morphic/shared/credits';
 import { fmtCompact, fmtIdrPer1m, fmtMultiplier } from '@/lib/billing-format';
 import { loginUrl } from '@/lib/safe-next';
 import type { PublicModel } from '@/lib/models-data';
@@ -29,7 +29,16 @@ function RollingNumber({ value, format }: { value: number; format: (v: number) =
 }
 
 /** Monthly cost of a model at its live price. Indonesian pays in Rupiah, English sees USD, like Billing. */
-export default function PricingCalculator({ models, isLoggedIn = false }: { models: PublicModel[]; isLoggedIn?: boolean }) {
+export default function PricingCalculator({
+  models,
+  isLoggedIn = false,
+  idrPerUsd,
+}: {
+  models: PublicModel[];
+  isLoggedIn?: boolean;
+  /** Checkout FX rate loaded server-side from app_settings.idr_per_usd. */
+  idrPerUsd: number;
+}) {
   const { locale } = useTranslation();
   const en = locale === 'en';
 
@@ -50,7 +59,7 @@ export default function PricingCalculator({ models, isLoggedIn = false }: { mode
 
   const money = (idr: number) =>
     en
-      ? new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: idr < IDR_PER_USD ? 4 : 2 }).format(idr / IDR_PER_USD)
+      ? new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: idr < idrPerUsd ? 4 : 2 }).format(idr / idrPerUsd)
       : new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 }).format(Math.round(idr));
   const millions = (n: number) => (en ? `${n}M` : `${n} juta`);
   const billing = '/dashboard/billing';

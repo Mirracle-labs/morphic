@@ -30,7 +30,7 @@ An admin with `catalog:write` previews impact and deletes a model or upstream pr
 
 ## Hidden links
 
-- **Entitlement funding lookup:** `packages/db/src/billing.ts#pickSource` treats `entitlements.modelId IS NULL` (when `unlimited = false`) as valid for all models, which is why active model entitlements must block deletion.
+- **Entitlement funding lookup:** `packages/db/src/billing.ts#pickSource` treats `entitlements.modelId IS NULL` (when `unlimited = false`) as valid for all models, which is why active model entitlements must block deletion. Pool requests pass `modelAgnosticOnly` through `packages/db/src/billing.ts#reserve`, so model-bound passes/entitlements cannot fund them; see [pools.md](pools.md).
 - **Package granting:** `packages/db/src/billing.ts#grantPackage` throws on `unlimited` packages without a model, so open payments and active packages must be blocked or deactivated.
 - **Redeem flow:** `apps/api/src/handlers/redeem.ts#handleRedeem` redeems package codes regardless of `packages.status`, so non-gift codes referencing any package of the model must also be disabled.
 - **Package deletion conventions:** `apps/web/src/lib/admin-actions.ts#deletePackage` shares the same bilingual blocker-list formatting style.

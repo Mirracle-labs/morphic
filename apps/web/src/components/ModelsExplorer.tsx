@@ -6,7 +6,7 @@ import { AudioLines, Check, ChevronDown, Copy, FileText, Image as ImageIcon, Sli
 import { useTranslation } from '@/lib/i18n';
 import { GatewayProviderLogo, ModelProviderLogo } from '@/components/ProviderLogos';
 import { fmtIdrPer1m, fmtMultiplier } from '@/lib/billing-format';
-import { TierCards } from '@/components/TierCards';
+import { TierCards, type PoolCard } from '@/components/TierCards';
 import type { CatalogModel } from '@/lib/model-catalog';
 
 const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 2 });
@@ -224,7 +224,7 @@ function byFrequency(models: CatalogModel[], pick: (m: CatalogModel) => string[]
   return [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([v]) => v);
 }
 
-export default function ModelsExplorer({ models }: { models: CatalogModel[] }) {
+export default function ModelsExplorer({ models, pools }: { models: CatalogModel[]; pools: PoolCard[] }) {
   const { t, locale } = useTranslation();
   const en = locale === 'en';
   const [ctxStep, setCtxStep] = useState(0); // minimum context in tokens
@@ -332,17 +332,19 @@ export default function ModelsExplorer({ models }: { models: CatalogModel[] }) {
           <p suppressHydrationWarning className="mt-4 text-base leading-relaxed text-neutral-700">{t.models.desc}</p>
         </header>
 
-        <section aria-labelledby="tiers-title" className="mb-10">
-          <h2 id="tiers-title" suppressHydrationWarning className="font-heading text-xl font-bold text-neutral-950">
-            {en ? 'Model tiers' : 'Kasta model'}
-          </h2>
-          <p suppressHydrationWarning className="mt-1 mb-4 max-w-2xl text-sm text-neutral-700">
-            {en
-              ? 'Pay from one credit balance. Every model in a tier costs the same credits per 1M tokens.'
-              : 'Bayar dari satu saldo kredit. Semua model di satu kasta memakai kredit yang sama per 1 juta token.'}
-          </p>
-          <TierCards en={en} />
-        </section>
+        {pools.length > 0 && (
+          <section aria-labelledby="pools-title" className="mb-10">
+            <h2 id="pools-title" suppressHydrationWarning className="font-heading text-xl font-bold text-neutral-950">
+              {en ? 'Model pools' : 'Pool model'}
+            </h2>
+            <p suppressHydrationWarning className="mt-1 mb-4 max-w-2xl text-sm text-neutral-700">
+              {en
+                ? 'Pay from one credit balance. Every model in a pool costs the same credits per 1M tokens.'
+                : 'Bayar dari satu saldo kredit. Semua model di dalam pool memakai kredit yang sama per 1 juta token.'}
+            </p>
+            <TierCards en={en} pools={pools} />
+          </section>
+        )}
 
         {/* One surface: filters on the left, the model list on the right, split by a rule. */}
         <div className="overflow-clip rounded-2xl border border-neutral-300 bg-white lg:grid lg:grid-cols-[17rem_minmax(0,1fr)]">

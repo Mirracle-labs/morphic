@@ -1,6 +1,7 @@
 import { and, eq, gt, isNull } from 'drizzle-orm';
 import { db, schema as s } from '@morphic/db';
 import { getCouponsPageAction, getGiftHistoryPageAction, requireUser } from '@/lib/actions';
+import { getIdrPerUsd, IDR_PER_USD } from '@/lib/money';
 import { RedeemView } from './redeem-view';
 
 const EMPTY_PAGE = { items: [], page: 1, lastPage: 1, total: 0, capped: false, hasNext: false };
@@ -13,7 +14,7 @@ export default async function RedeemPage() {
     return [];
   };
 
-  const [coupons, giftPackages, gifts] = await Promise.all([
+  const [coupons, giftPackages, gifts, idrPerUsd] = await Promise.all([
     // Every entitlement the user ever held, so the coupon list can show used/expired ones too.
     getCouponsPageAction().catch((err) => {
       console.warn('[RedeemPage] Entitlement read failed:', err);
@@ -36,6 +37,10 @@ export default async function RedeemPage() {
       console.warn('[RedeemPage] Gift history read failed:', err);
       return EMPTY_PAGE;
     }),
+    getIdrPerUsd().catch((err) => {
+      console.warn('[RedeemPage] IDR/USD rate read failed:', err);
+      return IDR_PER_USD;
+    }),
   ]);
 
   return (
@@ -43,6 +48,7 @@ export default async function RedeemPage() {
       coupons={coupons}
       giftPackages={giftPackages.map((p) => ({ ...p, priceCents: p.priceCents ?? 0 }))}
       transactions={gifts}
+      idrPerUsd={idrPerUsd}
     />
   );
 }

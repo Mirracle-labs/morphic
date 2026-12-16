@@ -33,10 +33,10 @@ export interface MirrorTable {
   columns: string[];
 }
 
-/** All 26 tables, FK order. */
+/** All 28 tables, FK order. */
 export const ALL_TABLE_NAMES: readonly string[] = SYNC_PLAN.map((s) => s.tableName);
 
-/** The 22 mirrored tables, FK order. */
+/** The 24 mirrored tables, FK order. */
 export const MIRROR_TABLES: readonly MirrorTable[] = SYNC_PLAN.filter(
   (spec) => !MIRROR_EXCLUDED_TABLES.includes(spec.tableName),
 ).map((spec) => ({

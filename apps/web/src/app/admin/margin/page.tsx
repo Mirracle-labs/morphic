@@ -4,7 +4,7 @@ import { requireAdmin } from '@/lib/actions';
 import { getServerTranslation } from '@/lib/i18n/server';
 import { fetchAllProviderCatalogs } from '@/lib/admin-actions';
 import { formatCredits, formatTokenEstimate } from '@/lib/utils';
-import { IDR_PER_USD, rupiah } from '@/lib/money';
+import { getIdrPerUsd, rupiah } from '@/lib/money';
 import { costIdr, findPrice, margin, rupiahPerCredit } from '@/lib/margin';
 import { loadMarginUsage, loadSales } from '@/lib/admin-insights';
 import { memo } from '@/lib/memo';
@@ -16,6 +16,7 @@ import { PERIODS, parsePeriod } from '../api-keys/period';
 export const dynamic = 'force-dynamic';
 
 async function MarginTable({ since, periodKey, en }: { since: Date | null; periodKey: string; en: boolean }) {
+  const idrPerUsd = await getIdrPerUsd();
   const [sales, usage, catalogs] = await Promise.all([
     memo('admin:margin:sales', SLOW_TTL_MS, loadSales),
     memo(`admin:margin:usage:${periodKey}`, SLOW_TTL_MS, () => loadMarginUsage(since)),
@@ -27,7 +28,7 @@ async function MarginTable({ since, periodKey, en }: { since: Date | null; perio
     .map((u) => {
       const price = u.provider && u.providerModelId ? findPrice(catalogs[u.provider]?.models, u.providerModelId) : null;
       const revenue = rpc === null ? null : u.credits * rpc;
-      const cost = costIdr(u.prompt, u.completion, price, IDR_PER_USD);
+      const cost = costIdr(u.prompt, u.completion, price, idrPerUsd);
       return { ...u, price, revenue, cost, ...margin(revenue, cost) };
     })
     // Losses first; rows we can't price go last.
@@ -136,8 +137,8 @@ async function MarginTable({ since, periodKey, en }: { since: Date | null; perio
 
       <p className="text-[11px] leading-relaxed text-neutral-500">
         {en
-          ? `Revenue = credits used x average Rupiah paid per credit sold (all paid top-ups, USD at ${rupiah(IDR_PER_USD)}/$). Free credits from codes and promotions are valued the same, so this is an estimate. Cost = tokens x the provider's live price from its /models endpoint for the exact model id we send it. "Unknown" means that provider doesn't publish a price for it.`
-          : `Pendapatan = kredit terpakai x rata-rata Rupiah yang dibayar per kredit terjual (semua top up lunas, USD dihitung ${rupiah(IDR_PER_USD)}/$). Kredit gratis dari kode dan promo dihitung sama, jadi ini estimasi. Biaya = token x harga live provider dari endpoint /models untuk model id yang kita kirim. "Tidak diketahui" berarti provider itu tidak mencantumkan harganya.`}
+          ? `Revenue = credits used x average Rupiah paid per credit sold (all paid top-ups, USD at ${rupiah(idrPerUsd)}/$). Free credits from codes and promotions are valued the same, so this is an estimate. Cost = tokens x the provider's live price from its /models endpoint for the exact model id we send it. "Unknown" means that provider doesn't publish a price for it.`
+          : `Pendapatan = kredit terpakai x rata-rata Rupiah yang dibayar per kredit terjual (semua top up lunas, USD dihitung ${rupiah(idrPerUsd)}/$). Kredit gratis dari kode dan promo dihitung sama, jadi ini estimasi. Biaya = token x harga live provider dari endpoint /models untuk model id yang kita kirim. "Tidak diketahui" berarti provider itu tidak mencantumkan harganya.`}
       </p>
     </>
   );
