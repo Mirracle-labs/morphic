@@ -29,6 +29,7 @@ import {
   AlertTriangle,
   ShieldAlert,
   Megaphone,
+  Layers,
 } from 'lucide-react';
 
 interface AdminShellProps {
@@ -62,6 +63,7 @@ export function AdminShell({ user, children }: AdminShellProps) {
     { href: '/admin/usage', label: t.admin.nav.usage, icon: Activity, permission: 'finance:read' },
     { href: '/admin/api-keys', label: t.admin.nav.apiKeys, icon: KeyRound, permission: 'users:read' },
     { href: '/admin/margin', label: t.admin.nav.margin, icon: TrendingUp, permission: 'finance:read' },
+    { href: '/admin/pools', label: t.admin.nav.pools, icon: Layers, permission: 'finance:read' },
     { href: '/admin/alerts', label: t.admin.nav.alerts, icon: AlertTriangle, permission: 'security:read' },
     { href: '/admin/abuse', label: 'Abuse Queue', icon: ShieldAlert, permission: 'security:read' },
     { href: '/admin/codes', label: t.admin.nav.codes, icon: Ticket, permission: 'codes:read' },

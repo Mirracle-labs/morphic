@@ -6,7 +6,6 @@
 //   pnpm --filter @morphic/db exec tsx --env-file=../../.env src/seed-providers-2026-12.ts          # dry run
 //   pnpm --filter @morphic/db exec tsx --env-file=../../.env src/seed-providers-2026-12.ts --apply  # write
 import { eq } from 'drizzle-orm';
-import { tierCreditsPer1m, type ModelTier } from '@morphic/shared/credits';
 import { db, schema as s } from './index';
 
 const apply = process.argv.includes('--apply');
@@ -20,7 +19,8 @@ type Seed = {
   maxOutput: number;
   reasoning?: boolean;
   vision?: boolean;
-  tier: ModelTier;
+  inputCreditsPer1m: number;
+  outputCreditsPer1m: number;
 };
 
 const K = 1_000;
@@ -32,10 +32,10 @@ const PROVIDERS: { name: string; baseUrl: string; parallelTools?: false; models:
     // Cohere answers 422 "parallel_tool_calls is not supported"; the gateway drops the field for this entry.
     parallelTools: false,
     models: [
-      { publicModelId: 'cohere/command-a-plus', providerModelId: 'command-a-plus', displayName: 'Command A+', description: 'Cohere flagship 218B model for agents, tools and long documents.', contextLength: 128 * K, maxOutput: 64 * K, vision: true, tier: 'frontier' },
-      { publicModelId: 'cohere/command-a', providerModelId: 'command-a-03-2025', displayName: 'Command A', description: 'Cohere 111B model for enterprise chat, tools and RAG.', contextLength: 256 * K, maxOutput: 8 * K, tier: 'thinking' },
-      { publicModelId: 'cohere/command-a-reasoning', providerModelId: 'command-a-reasoning-08-2025', displayName: 'Command A Reasoning', description: 'Cohere reasoning model for multi-step and agentic tasks.', contextLength: 256 * K, maxOutput: 32 * K, reasoning: true, tier: 'thinking' },
-      { publicModelId: 'cohere/command-a-vision', providerModelId: 'command-a-vision-07-2025', displayName: 'Command A Vision', description: 'Cohere model that reads images, charts and documents.', contextLength: 128 * K, maxOutput: 8 * K, vision: true, tier: 'thinking' },
+      { publicModelId: 'cohere/command-a-plus', providerModelId: 'command-a-plus', displayName: 'Command A+', description: 'Cohere flagship 218B model for agents, tools and long documents.', contextLength: 128 * K, maxOutput: 64 * K, vision: true, inputCreditsPer1m: 87_062_000, outputCreditsPer1m: 447_070_000 },
+      { publicModelId: 'cohere/command-a', providerModelId: 'command-a-03-2025', displayName: 'Command A', description: 'Cohere 111B model for enterprise chat, tools and RAG.', contextLength: 256 * K, maxOutput: 8 * K, inputCreditsPer1m: 42_354_000, outputCreditsPer1m: 164_710_000 },
+      { publicModelId: 'cohere/command-a-reasoning', providerModelId: 'command-a-reasoning-08-2025', displayName: 'Command A Reasoning', description: 'Cohere reasoning model for multi-step and agentic tasks.', contextLength: 256 * K, maxOutput: 32 * K, reasoning: true, inputCreditsPer1m: 42_354_000, outputCreditsPer1m: 164_710_000 },
+      { publicModelId: 'cohere/command-a-vision', providerModelId: 'command-a-vision-07-2025', displayName: 'Command A Vision', description: 'Cohere model that reads images, charts and documents.', contextLength: 128 * K, maxOutput: 8 * K, vision: true, inputCreditsPer1m: 42_354_000, outputCreditsPer1m: 164_710_000 },
     ],
   },
 ];
@@ -66,7 +66,7 @@ for (const p of PROVIDERS) {
     const [existing] = await db.select({ id: s.models.id }).from(s.models).where(eq(s.models.publicModelId, m.publicModelId)).limit(1);
 
     if (!existing) {
-      log(`  model ${m.publicModelId}: create, tier ${m.tier}`);
+      log(`  model ${m.publicModelId}: create`);
       if (!apply) continue;
       const [created] = await db
         .insert(s.models)
@@ -78,8 +78,8 @@ for (const p of PROVIDERS) {
           description: m.description,
           contextLength: m.contextLength,
           capabilities: capabilitiesOf(m),
-          ...tierCreditsPer1m(m.tier),
-          tier: m.tier,
+          inputCreditsPer1m: m.inputCreditsPer1m,
+          outputCreditsPer1m: m.outputCreditsPer1m,
           status: 'active',
         })
         .returning({ id: s.models.id });

@@ -14,11 +14,42 @@ import {
   DUITKU_BACKUP_PAYMENT_METHOD,
 } from '../lib/payments/duitku';
 import { ALLOWED_DUITKU_PAYMENT_METHODS } from '../handlers/payments';
+import { invalidateAppSettingsCacheForTests } from '../lib/app-settings';
 import { eq, sql } from 'drizzle-orm';
 import { IDR_PER_USD } from '@morphic/shared/credits';
 
 function md5(data: string): string {
   return createHash('md5').update(data).digest('hex');
+}
+
+/** Temporarily set app_settings.idr_per_usd, invalidate the API cache, and restore the row after. */
+async function withIdrPerUsd<T>(value: number, run: () => Promise<T>): Promise<T> {
+  const [previous] = await db
+    .select({ value: s.appSettings.value })
+    .from(s.appSettings)
+    .where(eq(s.appSettings.key, 'idr_per_usd'))
+    .limit(1);
+  await db
+    .insert(s.appSettings)
+    .values({ key: 'idr_per_usd', value })
+    .onConflictDoUpdate({
+      target: s.appSettings.key,
+      set: { value, updatedAt: new Date() },
+    });
+  invalidateAppSettingsCacheForTests();
+  try {
+    return await run();
+  } finally {
+    if (previous) {
+      await db
+        .update(s.appSettings)
+        .set({ value: previous.value, updatedAt: new Date() })
+        .where(eq(s.appSettings.key, 'idr_per_usd'));
+    } else {
+      await db.delete(s.appSettings).where(eq(s.appSettings.key, 'idr_per_usd'));
+    }
+    invalidateAppSettingsCacheForTests();
+  }
 }
 
 test('Security Test 1: Duitku /create bills a USD package in IDR at the fixed rate', { timeout: 15000 }, async () => {
@@ -58,6 +89,7 @@ test('Security Test 1: Duitku /create bills a USD package in IDR at the fixed ra
     );
   });
   let res: Response;
+  invalidateAppSettingsCacheForTests();
   try {
     res = await app.request('/v1/payments/create', {
       method: 'POST',
@@ -72,8 +104,15 @@ test('Security Test 1: Duitku /create bills a USD package in IDR at the fixed ra
   }
 
   // Since 7ef47dc any package can be paid through Duitku; USD prices are converted at the
-  // fixed IDR_PER_USD rate. The invoice must be in IDR for exactly that amount.
-  const expectedIdr = Math.round(5 * IDR_PER_USD);
+  // current app_settings.idr_per_usd rate. The invoice must be in IDR for exactly that amount.
+  const [rateRow] = await db
+    .select({ value: s.appSettings.value })
+    .from(s.appSettings)
+    .where(eq(s.appSettings.key, 'idr_per_usd'))
+    .limit(1);
+  const idrPerUsd =
+    typeof rateRow?.value === 'number' ? rateRow.value : Number(rateRow?.value ?? IDR_PER_USD);
+  const expectedIdr = Math.round(5 * idrPerUsd);
   assert.equal(res.status, 200);
   assert.equal(sent[0]?.paymentAmount, expectedIdr);
   const [payment] = await db
@@ -83,6 +122,149 @@ test('Security Test 1: Duitku /create bills a USD package in IDR at the fixed ra
     .limit(1);
   assert.equal(payment?.currency, 'IDR');
   assert.equal(payment?.amountCents, expectedIdr);
+});
+
+test('Duitku /create converts a USD package at the 18,899 app_settings rate', { timeout: 15000 }, async () => {
+  const runId = Date.now();
+  await withIdrPerUsd(18_899, async () => {
+    const [user] = await db
+      .insert(s.users)
+      .values({ name: 'Tester USD 18899', email: `tester-usd-18899-${runId}@test.dev` })
+      .returning();
+    const token = `test_usd_18899_session_${runId}`;
+    await db.insert(s.sessions).values({
+      userId: user.id,
+      token,
+      expiresAt: new Date(Date.now() + 3600_000),
+    });
+    const [pkgUsd] = await db
+      .insert(s.packages)
+      .values({
+        name: `USD 18899 Package ${runId}`,
+        priceCents: 500,
+        currency: 'USD',
+        creditAllowance: 10000,
+        status: 'active',
+      })
+      .returning();
+
+    const sent: { paymentAmount?: number }[] = [];
+    const f = mock.method(globalThis, 'fetch', async (_url: RequestInfo | URL, init?: RequestInit) => {
+      sent.push(JSON.parse(String(init?.body ?? '{}')));
+      return new Response(
+        JSON.stringify({ paymentUrl: 'https://sandbox.duitku.com/pay/mock', reference: 'MOCKREF', statusCode: '00', statusMessage: 'SUCCESS' }),
+        { status: 200 },
+      );
+    });
+    let res: Response;
+    try {
+      res = await app.request('/v1/payments/create', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ packageId: pkgUsd.id }),
+      });
+    } finally {
+      f.mock.restore();
+    }
+
+    const expectedIdr = Math.round(5 * 18_899);
+    assert.equal(res.status, 200);
+    assert.equal(sent[0]?.paymentAmount, expectedIdr);
+    const [payment] = await db
+      .select({ currency: s.payments.currency, amountCents: s.payments.amountCents })
+      .from(s.payments)
+      .where(eq(s.payments.userId, user.id))
+      .limit(1);
+    assert.equal(payment?.currency, 'IDR');
+    assert.equal(payment?.amountCents, expectedIdr);
+  });
+});
+
+test('PayPal /paypal/create-order converts an IDR package at the 18,899 app_settings rate', { timeout: 30000 }, async () => {
+  const runId = Date.now();
+  const savedEnv = {
+    clientId: process.env.PAYPAL_CLIENT_ID,
+    clientSecret: process.env.PAYPAL_CLIENT_SECRET,
+  };
+  await withIdrPerUsd(18_899, async () => {
+    process.env.PAYPAL_CLIENT_ID = 'phase1a-client';
+    process.env.PAYPAL_CLIENT_SECRET = 'phase1a-secret';
+    const [user] = await db
+      .insert(s.users)
+      .values({ name: 'Tester IDR 18899', email: `tester-idr-18899-${runId}@test.dev` })
+      .returning();
+    const token = `test_idr_18899_session_${runId}`;
+    await db.insert(s.sessions).values({
+      userId: user.id,
+      token,
+      expiresAt: new Date(Date.now() + 3600_000),
+    });
+    const [pkgIdr] = await db
+      .insert(s.packages)
+      .values({
+        name: `IDR 18899 Package ${runId}`,
+        priceCents: 181_000,
+        currency: 'IDR',
+        creditAllowance: 10000,
+        status: 'active',
+      })
+      .returning();
+
+    const orderRequests: Array<{ purchase_units?: Array<{ amount?: { currency_code?: string; value?: string } }> }> = [];
+    const originalFetch = globalThis.fetch;
+    const f = mock.method(globalThis, 'fetch', async (url: RequestInfo | URL, init?: RequestInit) => {
+      const u = typeof url === 'string' ? url : url.toString();
+      if (u.includes('/v1/oauth2/token')) {
+        return new Response(JSON.stringify({ access_token: 'test-token', expires_in: 3600 }), { status: 200 });
+      }
+      if (u.includes('/v2/checkout/orders')) {
+        orderRequests.push(JSON.parse(String(init?.body ?? '{}')));
+        return new Response(
+          JSON.stringify({
+            id: `ORDER-${runId}`,
+            links: [{ href: 'https://sandbox.paypal.com/checkoutnow?token=mock', rel: 'approve' }],
+          }),
+          { status: 200 },
+        );
+      }
+      return originalFetch(url, init);
+    });
+    let res: Response;
+    try {
+      res = await app.request('/v1/payments/paypal/create-order', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ packageId: pkgIdr.id }),
+      });
+    } finally {
+      f.mock.restore();
+    }
+
+    const expectedUsdCents = Math.round((181_000 / 18_899) * 100);
+    assert.equal(expectedUsdCents, 958);
+    assert.equal(res.status, 200);
+    const amount = orderRequests[0]?.purchase_units?.[0]?.amount;
+    assert.equal(amount?.currency_code, 'USD');
+    assert.equal(amount?.value, '9.58');
+    const [payment] = await db
+      .select({ currency: s.payments.currency, amountCents: s.payments.amountCents })
+      .from(s.payments)
+      .where(eq(s.payments.userId, user.id))
+      .limit(1);
+    assert.equal(payment?.currency, 'USD');
+    assert.equal(payment?.amountCents, expectedUsdCents);
+  }).finally(() => {
+    if (savedEnv.clientId === undefined) delete process.env.PAYPAL_CLIENT_ID;
+    else process.env.PAYPAL_CLIENT_ID = savedEnv.clientId;
+    if (savedEnv.clientSecret === undefined) delete process.env.PAYPAL_CLIENT_SECRET;
+    else process.env.PAYPAL_CLIENT_SECRET = savedEnv.clientSecret;
+  });
 });
 
 test('Security Test 2: markPaymentIfOpen does NOT overwrite paid status', async () => {

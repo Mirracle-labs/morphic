@@ -448,6 +448,7 @@ export const en = {
         announcements: 'Changelog',
         apiKeys: 'API Keys',
         margin: 'Margin',
+        pools: 'Pools',
         alerts: 'Alerts',
       },
       status: {

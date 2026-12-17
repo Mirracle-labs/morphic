@@ -40,6 +40,8 @@ pnpm db:migrate --fallback    # mirror
 pnpm db:migrate               # primary
 ```
 
+`pnpm db:migrate --fallback` automatically uses `DATABASE_URL_FALLBACK_ADMIN` when present in `.env`, otherwise it falls back to `DATABASE_URL_FALLBACK`.
+
 If the mirror step fails with `permission denied`, the application role has no DDL rights. Run it as the database owner:
 
 ```bash
@@ -57,6 +59,14 @@ A new table needs a primary key and an entry in `SYNC_PLAN` (`packages/db/src/sy
 ALTER PUBLICATION morphic_mirror ADD TABLE public.<new_table>;
 -- on the mirror, as a superuser
 ALTER SUBSCRIPTION morphic_mirror REFRESH PUBLICATION;
+```
+
+When a new table's rows are seeded by the migration itself, the rows already exist on both the
+mirror and the primary (because the migration runs on both). Copying them again would duplicate
+them, so refresh the publication without copying initial data:
+
+```sql
+ALTER SUBSCRIPTION morphic_mirror REFRESH PUBLICATION WITH (copy_data = false);
 ```
 
 ### 5. Deploy

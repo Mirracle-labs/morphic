@@ -11,9 +11,17 @@ import assert from 'node:assert/strict';
 import { db, schema as s } from '@morphic/db';
 import { inArray } from 'drizzle-orm';
 import { encrypt, encryptProviderKeys } from '@morphic/shared/provider-crypto';
+import {
+  createMemoryPoolStateStore,
+  recordPoolShareServe,
+  setPoolStateStoreForTests,
+  writeStickyModel,
+  type PoolStateStore,
+} from './pool-state';
 import type {
   ResolvedRoute,
   RoutePlan,
+  RouterModelPoolSource,
   RouterModelSource,
   RouterPoolSource,
   RouterProviderSource,
@@ -27,8 +35,14 @@ process.env.CB_FAILURE_THRESHOLD = '2';
 process.env.CB_FAILURE_WINDOW_MS = '60000';
 process.env.CB_OPEN_DURATION_MS = '120000';
 
-const { coolDownKey, createRoutePlan, invalidateRouterCache, resetKeyCooldownsForTests, setRouterSnapshotLoaderForTests } =
-  await import('./router.js');
+const {
+  coolDownKey,
+  createRoutePlan,
+  invalidateRouterCache,
+  resetKeyCooldownsForTests,
+  routableModelIds,
+  setRouterSnapshotLoaderForTests,
+} = await import('./router.js');
 const { keyCooldownMs } = await import('./completion.js');
 const { recordFailure } = await import('./circuit-breaker.js');
 
@@ -64,9 +78,15 @@ function seamModel(overrides: Partial<RouterModelSource> & Pick<RouterModelSourc
     capabilities: [],
     inputCreditsPer1m: 10,
     outputCreditsPer1m: 20,
+    cachedInputCreditsPer1m: null,
     providerCostInputPer1m: null,
     providerCostOutputPer1m: null,
+    providerCostCachedInputPer1m: null,
     status: 'active',
+    poolId: null,
+    poolWeight: 100,
+    poolMaxShareBps: null,
+    imageTokenAllowance: null,
     replacementModelAlias: null,
     fallbackProviderId: null,
     ...overrides,
@@ -95,6 +115,7 @@ function seamPool(
     isEnabled: true,
     costInputPer1m: null,
     costOutputPer1m: null,
+    costCachedInputPer1m: null,
     ttfbTimeoutMs: null,
     supportsTools: true,
     supportsParallelTools: true,
@@ -105,6 +126,27 @@ function seamPool(
     contextLength: null,
     maxOutputTokens: null,
     apiFormat: 'openai',
+    ...overrides,
+  };
+}
+
+function seamModelPool(
+  overrides: Partial<RouterModelPoolSource> & Pick<RouterModelPoolSource, 'id' | 'slug'>,
+): RouterModelPoolSource {
+  return {
+    displayName: overrides.slug,
+    description: null,
+    inputCreditsPer1m: 100,
+    outputCreditsPer1m: 200,
+    cachedInputCreditsPer1m: null,
+    marginFloorBps: 1500,
+    floorEnabled: true,
+    status: 'active',
+    sortOrder: 1,
+    maxAttempts: 4,
+    stickyTtlSeconds: 1800,
+    shareWindowMinutes: 60,
+    shareMinSample: 20,
     ...overrides,
   };
 }
@@ -240,6 +282,7 @@ test('1D: ascending priority, weighted spread inside a priority and non-positive
       seamPool({ id: 'e-c', modelId: model.id, providerId: 'seam-order-c', providerModelId: 'model-c', priority: 2, weight: 100 }),
       seamPool({ id: 'e-d', modelId: model.id, providerId: 'seam-order-d', providerModelId: 'model-d', priority: 1, weight: 0 }),
     ],
+    modelPools: [],
   };
   setRouterSnapshotLoaderForTests(async () => source);
   invalidateRouterCache();
@@ -283,6 +326,7 @@ test('multi-key: each key of a provider is a candidate, sharing the provider wei
       seamPool({ id: 'k-a', modelId: model.id, providerId: 'seam-keys-a', providerModelId: 'model-a', weight: 100 }),
       seamPool({ id: 'k-b', modelId: model.id, providerId: 'seam-keys-b', providerModelId: 'model-b', weight: 100 }),
     ],
+    modelPools: [],
   };
   setRouterSnapshotLoaderForTests(async () => source);
   invalidateRouterCache();
@@ -308,6 +352,7 @@ test('multi-key: a cooled key is skipped while its provider has a free key, and 
     models: [model],
     providers: [seamProvider('seam-cool-a', { encryptedCredentials: encryptProviderKeys(['sk-c1', 'sk-c2']), credentialReference: null })],
     pool: [seamPool({ id: 'c-a', modelId: model.id, providerId: 'seam-cool-a', providerModelId: 'model-a' })],
+    modelPools: [],
   };
   setRouterSnapshotLoaderForTests(async () => source);
   invalidateRouterCache();
@@ -459,7 +504,7 @@ test('1D: deprecation redirect uses the replacement pool, pricing and model id',
   const plan = requirePlan(await createRoutePlan(deprecated.publicModelId));
   assert.equal(plan.modelId, replacement.id);
   assert.equal(plan.contextLength, 65536);
-  assert.deepEqual(plan.pricing, { inputCreditsPer1m: 333, outputCreditsPer1m: 444 });
+  assert.deepEqual(plan.pricing, { inputCreditsPer1m: 333, outputCreditsPer1m: 444, cachedInputCreditsPer1m: null });
   assert.equal(
     plan.deprecationWarning,
     `model '${deprecated.publicModelId}' is deprecated; redirected to '${replacement.publicModelId}'`,
@@ -471,7 +516,7 @@ test('1D: deprecation redirect uses the replacement pool, pricing and model id',
   assert.equal(route?.providerModelId, 'replacement/upstream');
   assert.equal(route?.modelId, replacement.id);
   assert.equal(route?.ttfbTimeoutMs, 1234);
-  assert.deepEqual(route?.upstreamPricing, { inputCreditsPer1m: 55, outputCreditsPer1m: 66 });
+  assert.deepEqual(route?.upstreamPricing, { inputCreditsPer1m: 55, outputCreditsPer1m: 66, cachedInputCreditsPer1m: 55 });
 });
 
 test('1D: deprecation redirect is skipped when every replacement circuit is open', async () => {
@@ -533,7 +578,7 @@ test('1D: 50 concurrent callers share one snapshot refresh (single-flight)', asy
   setRouterSnapshotLoaderForTests(async () => {
     loads += 1;
     await delay(25);
-    return { models: [], providers: [], pool: [] };
+    return { models: [], providers: [], pool: [], modelPools: [] };
   });
   invalidateRouterCache();
 
@@ -548,7 +593,7 @@ test('1D: a failed refresh serves the stale snapshot and backs off 5 s', async (
   process.env.ROUTER_CACHE_TTL_MS = '0';
   const model = seamModel({ id: 'seam-stale-model', publicModelId: 'seam-stale-model' });
   let loads = 0;
-  const goodSource: RouterSnapshotSource = { models: [model], providers: [], pool: [] };
+  const goodSource: RouterSnapshotSource = { models: [model], providers: [], pool: [], modelPools: [] };
 
   setRouterSnapshotLoaderForTests(async () => {
     loads += 1;
@@ -596,7 +641,7 @@ test('1D: an unknown id is answered from the snapshot after the first load', asy
   const model = seamModel({ id: 'seam-known-model', publicModelId: 'seam-known-model' });
   setRouterSnapshotLoaderForTests(async () => {
     loads += 1;
-    return { models: [model], providers: [], pool: [] };
+    return { models: [model], providers: [], pool: [], modelPools: [] };
   });
   invalidateRouterCache();
 
@@ -687,7 +732,7 @@ test('1D: RoutePlan keeps the model-level contract stable', async () => {
   const plan = requirePlan(await createRoutePlan(model.publicModelId));
   assert.equal(plan.modelId, model.id);
   assert.equal(plan.contextLength, 32768);
-  assert.deepEqual(plan.pricing, { inputCreditsPer1m: 321, outputCreditsPer1m: 654 });
+  assert.deepEqual(plan.pricing, { inputCreditsPer1m: 321, outputCreditsPer1m: 654, cachedInputCreditsPer1m: null });
   assert.equal(plan.deprecationWarning, null);
 
   const route: ResolvedRoute | null = await plan.next();
@@ -696,4 +741,880 @@ test('1D: RoutePlan keeps the model-level contract stable', async () => {
   assert.equal(route?.contextLength, plan.contextLength);
   assert.deepEqual(route?.pricing, plan.pricing);
   assert.equal(route?.upstreamPricing, null);
+});
+
+// ── Phase 2: pool alias routing and no-loss rules ──────────────────────────────
+
+test('Phase2: active pool slug builds a case-insensitive pool plan with member metadata', async () => {
+  const provider = seamProvider('phase2-slug-p');
+  const member = seamModel({
+    id: 'phase2-slug-member',
+    publicModelId: 'phase2-slug-member-public',
+    providerId: provider.id,
+    poolId: 'phase2-slug-pool-id',
+    contextLength: 16384,
+    providerCostInputPer1m: 50,
+    providerCostOutputPer1m: 100,
+  });
+  const source: RouterSnapshotSource = {
+    models: [member],
+    providers: [provider],
+    pool: [seamPool({ id: 'phase2-slug-entry', modelId: member.id, providerId: provider.id, providerModelId: 'up/member' })],
+    modelPools: [
+      seamModelPool({
+        id: 'phase2-slug-pool-id',
+        slug: 'fast-chat',
+        inputCreditsPer1m: 1000,
+        outputCreditsPer1m: 2000,
+        maxAttempts: 6,
+      }),
+    ],
+  };
+  setRouterSnapshotLoaderForTests(async () => source);
+  invalidateRouterCache();
+
+  const plan = requirePlan(await createRoutePlan('FAST-CHAT', { rng: () => 0 }));
+  assert.equal(plan.modelId, null);
+  assert.equal(plan.poolId, 'phase2-slug-pool-id');
+  assert.equal(plan.poolSlug, 'fast-chat');
+  assert.deepEqual(plan.pricing, { inputCreditsPer1m: 1000, outputCreditsPer1m: 2000, cachedInputCreditsPer1m: null });
+  assert.equal(plan.contextLength, 16384);
+  assert.equal(plan.maxAttempts, 6);
+  assert.equal(plan.candidateCount, 1);
+
+  const route = await plan.next();
+  assert.ok(route);
+  assert.equal(route.modelId, member.id);
+  assert.equal(route.servedPublicModelId, member.publicModelId);
+  assert.equal(route.poolId, 'phase2-slug-pool-id');
+  assert.deepEqual(route.pricing, plan.pricing);
+  assert.equal(route.contextLength, 16384);
+  assert.deepEqual(route.upstreamPricing, { inputCreditsPer1m: 50, outputCreditsPer1m: 100, cachedInputCreditsPer1m: 50 });
+});
+
+test('Phase2: a model public id wins over a pool slug; an inactive or unknown pool slug is not_found', async () => {
+  const provider = seamProvider('phase2-collide-p');
+  const model = seamModel({
+    id: 'phase2-collide-model',
+    publicModelId: 'shared-alias',
+    providerId: provider.id,
+    inputCreditsPer1m: 333,
+    outputCreditsPer1m: 444,
+  });
+  const source: RouterSnapshotSource = {
+    models: [model],
+    providers: [provider],
+    pool: [],
+    modelPools: [
+      seamModelPool({ id: 'phase2-collide-pool', slug: 'shared-alias' }),
+      seamModelPool({ id: 'phase2-inactive-pool', slug: 'inactive-pool', status: 'inactive' }),
+    ],
+  };
+  setRouterSnapshotLoaderForTests(async () => source);
+  invalidateRouterCache();
+
+  const modelPlan = requirePlan(await createRoutePlan('shared-alias', { rng: () => 0 }));
+  assert.equal(modelPlan.poolId, null);
+  assert.equal(modelPlan.modelId, model.id);
+  assert.equal(modelPlan.maxAttempts, undefined);
+  const route = await modelPlan.next();
+  assert.equal(route?.servedPublicModelId, 'shared-alias');
+  assert.equal(route?.poolId, null);
+
+  assert.deepEqual(await createRoutePlan('inactive-pool'), { kind: 'not_found' });
+  assert.deepEqual(await createRoutePlan('no-such-pool'), { kind: 'not_found' });
+});
+
+test('Phase2: pool cost rule excludes unknown, half-set entry cost, and above-limit candidates; floor off uses pool price', async () => {
+  const provider = seamProvider('phase2-cost-p');
+  const member = (
+    id: string,
+    poolId: string,
+    overrides: Partial<RouterModelSource> = {},
+  ) =>
+    seamModel({
+      id,
+      publicModelId: `${id}-public`,
+      providerId: provider.id,
+      poolId,
+      providerCostInputPer1m: 50,
+      providerCostOutputPer1m: 100,
+      ...overrides,
+    });
+  const floorOnPool = seamModelPool({
+    id: 'phase2-cost-floor-on',
+    slug: 'floor-on',
+    displayName: 'Floor on',
+    inputCreditsPer1m: 1000,
+    outputCreditsPer1m: 2000,
+  });
+  const floorOffPool = seamModelPool({
+    id: 'phase2-cost-floor-off',
+    slug: 'floor-off',
+    displayName: 'Floor off',
+    inputCreditsPer1m: 1000,
+    outputCreditsPer1m: 2000,
+    floorEnabled: false,
+  });
+  const members: RouterModelSource[] = [
+    member('m-unknown', floorOnPool.id, { providerCostInputPer1m: null, providerCostOutputPer1m: null }),
+    member('m-half', floorOnPool.id, { providerCostInputPer1m: 500, providerCostOutputPer1m: 800 }),
+    member('m-above-floor', floorOnPool.id, { providerCostInputPer1m: 900, providerCostOutputPer1m: 1000 }),
+    member('m-at-limit', floorOnPool.id, { providerCostInputPer1m: 850, providerCostOutputPer1m: 1700 }),
+    member('m-override-above', floorOnPool.id, { providerCostInputPer1m: 500, providerCostOutputPer1m: 800 }),
+    member('m-override-kept', floorOnPool.id, { providerCostInputPer1m: 500, providerCostOutputPer1m: 800 }),
+    member('m-off-below-price', floorOffPool.id, { providerCostInputPer1m: 900, providerCostOutputPer1m: 1000 }),
+    member('m-off-above-price', floorOffPool.id, { providerCostInputPer1m: 1100, providerCostOutputPer1m: 1000 }),
+  ];
+  const entries: RouterPoolSource[] = [
+    ...members.map((row) =>
+      seamPool({
+        id: `entry-${row.id}`,
+        modelId: row.id,
+        providerId: provider.id,
+        providerModelId: `up/${row.id}`,
+        ...(row.id === 'm-half' ? { costInputPer1m: 400, costOutputPer1m: null } : {}),
+        ...(row.id === 'm-override-above' ? { costInputPer1m: 900, costOutputPer1m: 1000 } : {}),
+        ...(row.id === 'm-override-kept' ? { costInputPer1m: 600, costOutputPer1m: 700 } : {}),
+      }),
+    ),
+  ];
+  const source: RouterSnapshotSource = {
+    models: members,
+    providers: [provider],
+    pool: entries,
+    modelPools: [floorOnPool, floorOffPool],
+  };
+  setRouterSnapshotLoaderForTests(async () => source);
+  invalidateRouterCache();
+
+  const logs: unknown[][] = [];
+  const originalInfo = console.info;
+  console.info = (...args: unknown[]) => logs.push(args);
+  try {
+    const floorOn = requirePlan(await createRoutePlan('floor-on', { rng: () => 0 }));
+    const floorOff = requirePlan(await createRoutePlan('floor-off', { rng: () => 0 }));
+    const logCountAfterPlans = logs.length;
+    const floorOnRoutes = await collectRoutes(floorOn);
+    const floorOffRoutes = await collectRoutes(floorOff);
+    assert.equal(logs.length, logCountAfterPlans, 'exclusions are logged once per plan, not on next()');
+
+    assert.deepEqual(
+      floorOnRoutes.map((route) => route.modelId).sort(),
+      ['m-at-limit', 'm-override-kept'],
+    );
+    assert.deepEqual(floorOffRoutes.map((route) => route.modelId), ['m-off-below-price']);
+    assert.equal(floorOn.candidateCount, 2);
+    assert.equal(floorOff.candidateCount, 1);
+
+    const exclusions = logs
+      .filter((args) => args[0] === '[metrics] pool_member_excluded')
+      .map((args) => args[1] as { poolId: string; modelId: string; reason: string });
+    const key = (entry: { modelId: string; reason: string }) => `${entry.modelId}:${entry.reason}`;
+    assert.ok(exclusions.some((entry) => key(entry) === 'm-unknown:cost_unknown' && entry.poolId === floorOnPool.id));
+    assert.ok(exclusions.some((entry) => key(entry) === 'm-half:cost_unknown' && entry.poolId === floorOnPool.id));
+    assert.ok(exclusions.some((entry) => key(entry) === 'm-above-floor:cost_above_limit' && entry.poolId === floorOnPool.id));
+    assert.ok(exclusions.some((entry) => key(entry) === 'm-override-above:cost_above_limit' && entry.poolId === floorOnPool.id));
+    assert.ok(exclusions.some((entry) => key(entry) === 'm-off-above-price:cost_above_limit' && entry.poolId === floorOffPool.id));
+  } finally {
+    console.info = originalInfo;
+  }
+});
+
+test('Phase2: pool context filter drops short members and marks an all-context drop promptTooLong', async () => {
+  const provider = seamProvider('phase2-context-p');
+  const member = (id: string, contextLength: number) =>
+    seamModel({
+      id,
+      publicModelId: `${id}-public`,
+      providerId: provider.id,
+      poolId: 'phase2-context-pool',
+      contextLength,
+      providerCostInputPer1m: 50,
+      providerCostOutputPer1m: 100,
+    });
+  const pool = seamModelPool({ id: 'phase2-context-pool', slug: 'context-pool', inputCreditsPer1m: 1000, outputCreditsPer1m: 2000 });
+  const short = member('m-short', 1000);
+  const long = member('m-long', 5000);
+  const source: RouterSnapshotSource = {
+    models: [short, long],
+    providers: [provider],
+    pool: [short, long].map((row) =>
+      seamPool({ id: `entry-${row.id}`, modelId: row.id, providerId: provider.id, providerModelId: `up/${row.id}` }),
+    ),
+    modelPools: [pool],
+  };
+  setRouterSnapshotLoaderForTests(async () => source);
+  invalidateRouterCache();
+
+  const logs: unknown[][] = [];
+  const originalInfo = console.info;
+  console.info = (...args: unknown[]) => logs.push(args);
+  try {
+    const fits = requirePlan(await createRoutePlan('context-pool', { rng: () => 0, promptTokens: 2000 }));
+    const fitsRoutes = await collectRoutes(fits);
+    assert.deepEqual(fitsRoutes.map((route) => route.modelId), ['m-long']);
+    assert.equal(fits.contextLength, 5000);
+    assert.equal(fits.promptTooLong, false);
+
+    const tooLong = requirePlan(await createRoutePlan('context-pool', { rng: () => 0, promptTokens: 6000 }));
+    assert.equal(tooLong.candidateCount, 0);
+    assert.equal(tooLong.promptTooLong, true);
+    assert.equal(await tooLong.next(), null);
+
+    const contextLogs = logs.filter((args) => args[0] === '[metrics] pool_member_excluded' && (args[1] as { reason: string }).reason === 'context');
+    assert.ok(contextLogs.some((args) => (args[1] as { modelId: string }).modelId === short.id));
+    assert.ok(contextLogs.some((args) => (args[1] as { modelId: string }).modelId === long.id));
+  } finally {
+    console.info = originalInfo;
+  }
+});
+
+test('Phase2: mixed pool marks promptTooLong when a cost-excluded member leaves one cost-eligible member dropped by context', async () => {
+  const provider = seamProvider('phase2-mixed-p');
+  const pool = seamModelPool({
+    id: 'phase2-mixed-pool',
+    slug: 'mixed-pool',
+    inputCreditsPer1m: 1000,
+    outputCreditsPer1m: 2000,
+  });
+  const costEligibleShort = seamModel({
+    id: 'phase2-mixed-short',
+    publicModelId: 'phase2-mixed-short-public',
+    providerId: provider.id,
+    poolId: pool.id,
+    contextLength: 1000,
+    providerCostInputPer1m: 50,
+    providerCostOutputPer1m: 100,
+  });
+  const costExcludedLong = seamModel({
+    id: 'phase2-mixed-costly',
+    publicModelId: 'phase2-mixed-costly-public',
+    providerId: provider.id,
+    poolId: pool.id,
+    contextLength: 5000,
+    providerCostInputPer1m: 900,
+    providerCostOutputPer1m: 1000,
+  });
+  const source: RouterSnapshotSource = {
+    models: [costEligibleShort, costExcludedLong],
+    providers: [provider],
+    pool: [costEligibleShort, costExcludedLong].map((row) =>
+      seamPool({
+        id: `entry-${row.id}`,
+        modelId: row.id,
+        providerId: provider.id,
+        providerModelId: `up/${row.id}`,
+      }),
+    ),
+    modelPools: [pool],
+  };
+  setRouterSnapshotLoaderForTests(async () => source);
+  invalidateRouterCache();
+
+  const plan = requirePlan(await createRoutePlan('mixed-pool', { promptTokens: 2000, rng: () => 0 }));
+  assert.equal(plan.candidateCount, 0);
+  assert.equal(plan.promptTooLong, true);
+  assert.equal(await plan.next(), null);
+});
+
+test('Phase2: pool tools request with no tools-capable member carries unsupportedCapabilities', async () => {
+  const provider = seamProvider('phase2-no-tools-p');
+  const member = seamModel({
+    id: 'phase2-no-tools',
+    publicModelId: 'phase2-no-tools-public',
+    providerId: provider.id,
+    poolId: 'phase2-no-tools-pool',
+    providerCostInputPer1m: 50,
+    providerCostOutputPer1m: 100,
+  });
+  const source: RouterSnapshotSource = {
+    models: [member],
+    providers: [provider],
+    pool: [
+      seamPool({
+        id: 'entry-phase2-no-tools',
+        modelId: member.id,
+        providerId: provider.id,
+        providerModelId: 'up/no-tools',
+        supportsTools: false,
+      }),
+    ],
+    modelPools: [seamModelPool({ id: 'phase2-no-tools-pool', slug: 'no-tools-pool', inputCreditsPer1m: 1000, outputCreditsPer1m: 2000 })],
+  };
+  setRouterSnapshotLoaderForTests(async () => source);
+  invalidateRouterCache();
+
+  const plan = requirePlan(
+    await createRoutePlan('no-tools-pool', { requiredCapabilities: ['tools'], rng: () => 0 }),
+  );
+  assert.equal(plan.candidateCount, 0);
+  assert.deepEqual(plan.unsupportedCapabilities, ['tools']);
+  assert.equal(plan.promptTooLong, false);
+});
+
+test('Phase2: pool primary/overflow levels round-robin across models and keep weight 0 last', async () => {
+  const providerA = seamProvider('phase2-order-a');
+  const providerB = seamProvider('phase2-order-b');
+  const make = (id: string, poolWeight: number) =>
+    seamModel({
+      id,
+      publicModelId: `${id}-public`,
+      providerId: providerA.id,
+      poolId: 'phase2-order-pool',
+      poolWeight,
+      providerCostInputPer1m: 50,
+      providerCostOutputPer1m: 100,
+    });
+  const modelA = make('m-a', 100);
+  const modelB = make('m-b', 100);
+  const modelC = make('m-c', 0);
+  const entry = (id: string, modelId: string, providerId: string, providerModelId: string, priority: number) =>
+    seamPool({ id, modelId, providerId, providerModelId, priority });
+  const pool = seamModelPool({
+    id: 'phase2-order-pool',
+    slug: 'order-pool',
+    inputCreditsPer1m: 1000,
+    outputCreditsPer1m: 2000,
+    maxAttempts: 8,
+  });
+  const source: RouterSnapshotSource = {
+    models: [modelA, modelB, modelC],
+    providers: [providerA, providerB],
+    pool: [
+      entry('a1', modelA.id, providerA.id, 'a1', 1),
+      entry('a2', modelA.id, providerB.id, 'a2', 2),
+      entry('b1', modelB.id, providerA.id, 'b1', 1),
+      entry('b2', modelB.id, providerB.id, 'b2', 2),
+      entry('c1', modelC.id, providerA.id, 'c1', 1),
+    ],
+    modelPools: [pool],
+  };
+  setRouterSnapshotLoaderForTests(async () => source);
+  invalidateRouterCache();
+
+  const plan = requirePlan(await createRoutePlan('order-pool', { rng: () => 0 }));
+  const routes = await collectRoutes(plan);
+  assert.deepEqual(
+    routes.map((route) => route.providerModelId),
+    ['a1', 'b1', 'a2', 'b2', 'c1'],
+    'primary models round-robin (attempt 2 is another model); weight-0 overflow comes strictly after',
+  );
+  assert.deepEqual(
+    routes.map((route) => route.modelId),
+    [modelA.id, modelB.id, modelA.id, modelB.id, modelC.id],
+  );
+});
+
+test('Phase2: routableModelIds lists an active pool slug only when it has an eligible candidate', async () => {
+  const provider = seamProvider('phase2-routable-p');
+  const goodMember = seamModel({
+    id: 'phase2-routable-good',
+    publicModelId: 'phase2-routable-good-public',
+    providerId: provider.id,
+    poolId: 'phase2-routable-good-pool',
+    providerCostInputPer1m: 50,
+    providerCostOutputPer1m: 100,
+  });
+  const badMember = seamModel({
+    id: 'phase2-routable-bad',
+    publicModelId: 'phase2-routable-bad-public',
+    providerId: provider.id,
+    poolId: 'phase2-routable-bad-pool',
+    providerCostInputPer1m: null,
+    providerCostOutputPer1m: null,
+  });
+  const source: RouterSnapshotSource = {
+    models: [goodMember, badMember],
+    providers: [provider],
+    pool: [goodMember, badMember].map((row) =>
+      seamPool({ id: `entry-${row.id}`, modelId: row.id, providerId: provider.id, providerModelId: `up/${row.id}` }),
+    ),
+    modelPools: [
+      seamModelPool({ id: 'phase2-routable-good-pool', slug: 'routable-good', inputCreditsPer1m: 1000, outputCreditsPer1m: 2000 }),
+      seamModelPool({ id: 'phase2-routable-bad-pool', slug: 'routable-bad', inputCreditsPer1m: 1000, outputCreditsPer1m: 2000 }),
+      seamModelPool({ id: 'phase2-routable-inactive-pool', slug: 'routable-inactive', status: 'inactive' }),
+    ],
+  };
+  setRouterSnapshotLoaderForTests(async () => source);
+  invalidateRouterCache();
+
+  const { ids } = await routableModelIds();
+  assert.equal(ids.has('routable-good'), true);
+  assert.equal(ids.has('routable-bad'), false);
+  assert.equal(ids.has('routable-inactive'), false);
+});
+
+test('Phase2: vision requests round-robin all vision model providers before any text-only model; no allowance means text-only', async () => {
+  const provider = seamProvider('phase2-vision-p');
+  const providerB = seamProvider('phase2-vision-p2');
+  const textOnlyModel = seamModel({
+    id: 'phase2-vision-no-allowance',
+    publicModelId: 'phase2-vision-no-allowance-public',
+    providerId: provider.id,
+    poolId: 'phase2-vision-pool',
+    capabilities: ['vision'],
+    imageTokenAllowance: null,
+    providerCostInputPer1m: 50,
+    providerCostOutputPer1m: 100,
+  });
+  const visionModel = seamModel({
+    id: 'phase2-vision-allowed',
+    publicModelId: 'phase2-vision-allowed-public',
+    providerId: provider.id,
+    poolId: 'phase2-vision-pool',
+    capabilities: ['vision'],
+    imageTokenAllowance: 1000,
+    providerCostInputPer1m: 50,
+    providerCostOutputPer1m: 100,
+  });
+  const source: RouterSnapshotSource = {
+    models: [textOnlyModel, visionModel],
+    providers: [provider, providerB],
+    pool: [
+      seamPool({
+        id: 'entry-phase2-vision-text',
+        modelId: textOnlyModel.id,
+        providerId: provider.id,
+        providerModelId: 'up/text',
+        supportsVision: true,
+      }),
+      seamPool({
+        id: 'entry-phase2-vision-1',
+        modelId: visionModel.id,
+        providerId: provider.id,
+        providerModelId: 'up/vision-1',
+        priority: 1,
+        supportsVision: true,
+      }),
+      seamPool({
+        id: 'entry-phase2-vision-2',
+        modelId: visionModel.id,
+        providerId: providerB.id,
+        providerModelId: 'up/vision-2',
+        priority: 2,
+        supportsVision: true,
+      }),
+    ],
+    modelPools: [
+      seamModelPool({
+        id: 'phase2-vision-pool',
+        slug: 'vision-pool',
+        inputCreditsPer1m: 1000,
+        outputCreditsPer1m: 2000,
+      }),
+    ],
+  };
+  setRouterSnapshotLoaderForTests(async () => source);
+  invalidateRouterCache();
+
+  const plan = requirePlan(
+    await createRoutePlan('vision-pool', { requiredCapabilities: ['vision'], rng: () => 0 }),
+  );
+  assert.equal(plan.maxImageTokenAllowance, 1000);
+  const routes = await collectRoutes(plan);
+  assert.deepEqual(
+    routes.map((route) => route.providerModelId),
+    ['up/vision-1', 'up/vision-2', 'up/text'],
+    'the vision model second provider runs before any text-only model',
+  );
+  assert.deepEqual(
+    routes.map((route) => route.modelId),
+    [visionModel.id, visionModel.id, textOnlyModel.id],
+  );
+  assert.deepEqual(routes.map((route) => route.supportsVision), [true, true, false]);
+});
+
+
+test('Phase3: cached cost participates in pool no-loss, override rules and correction-5 incomplete override edge', async () => {
+  const provider = seamProvider('phase3-cached-p');
+  const pool = seamModelPool({
+    id: 'phase3-cached-pool',
+    slug: 'cached-pool',
+    inputCreditsPer1m: 1000,
+    outputCreditsPer1m: 2000,
+    cachedInputCreditsPer1m: 800,
+    floorEnabled: false,
+  });
+  const makeMember = (id: string, overrides: Partial<RouterModelSource> = {}) =>
+    seamModel({
+      id,
+      publicModelId: `${id}-public`,
+      providerId: provider.id,
+      poolId: pool.id,
+      providerCostInputPer1m: 600,
+      providerCostOutputPer1m: 900,
+      providerCostCachedInputPer1m: 500,
+      ...overrides,
+    });
+  const excludedCachedAbove = makeMember('p3-cached-high');
+  const entryOverrideKnown = makeMember('p3-cached-entry');
+  const entryCachedIncompleteAllModelCosts = makeMember('p3-cached-ignore');
+  const entryCachedIncompleteUnknownModel = makeMember('p3-cached-unknown', {
+    providerCostInputPer1m: 600,
+    providerCostOutputPer1m: 900,
+    providerCostCachedInputPer1m: null,
+  });
+  const source: RouterSnapshotSource = {
+    models: [
+      excludedCachedAbove,
+      entryOverrideKnown,
+      entryCachedIncompleteAllModelCosts,
+      entryCachedIncompleteUnknownModel,
+    ],
+    providers: [provider],
+    pool: [
+      seamPool({
+        id: 'entry-p3-high',
+        modelId: excludedCachedAbove.id,
+        providerId: provider.id,
+        providerModelId: 'up/p3-high',
+        costInputPer1m: 700,
+        costOutputPer1m: 1200,
+        costCachedInputPer1m: 900,
+      }),
+      seamPool({
+        id: 'entry-p3-override',
+        modelId: entryOverrideKnown.id,
+        providerId: provider.id,
+        providerModelId: 'up/p3-override',
+        costInputPer1m: 700,
+        costOutputPer1m: 1200,
+        costCachedInputPer1m: null,
+      }),
+      seamPool({
+        id: 'entry-p3-ignore',
+        modelId: entryCachedIncompleteAllModelCosts.id,
+        providerId: provider.id,
+        providerModelId: 'up/p3-ignore',
+        costCachedInputPer1m: 400,
+      }),
+      seamPool({
+        id: 'entry-p3-unknown',
+        modelId: entryCachedIncompleteUnknownModel.id,
+        providerId: provider.id,
+        providerModelId: 'up/p3-unknown',
+        costCachedInputPer1m: 400,
+      }),
+    ],
+    modelPools: [pool],
+  };
+  setRouterSnapshotLoaderForTests(async () => source);
+  invalidateRouterCache();
+
+  const plan = requirePlan(await createRoutePlan('cached-pool', { rng: () => 0 }));
+  assert.deepEqual(plan.pricing, {
+    inputCreditsPer1m: 1000,
+    outputCreditsPer1m: 2000,
+    cachedInputCreditsPer1m: 800,
+  });
+  const routes = await collectRoutes(plan);
+  assert.deepEqual(
+    routes.map((route) => route.modelId).sort(),
+    [entryOverrideKnown.id, entryCachedIncompleteAllModelCosts.id].sort(),
+    'cached cost above pool cached limit is excluded; incomplete override with model cached cost is kept; without model cached cost is excluded',
+  );
+  const overrideRoute = routes.find((route) => route.modelId === entryOverrideKnown.id)!;
+  assert.equal(overrideRoute.upstreamPricing?.cachedInputCreditsPer1m, 700);
+  const ignoreRoute = routes.find((route) => route.modelId === entryCachedIncompleteAllModelCosts.id)!;
+  assert.equal(ignoreRoute.upstreamPricing?.cachedInputCreditsPer1m, 500);
+});
+
+
+// ── Phase 4: share cap and sticky routing ─────────────────────────────────────
+
+test('Phase4: over-cap member moves to overflow only after share_min_sample and is never excluded', async () => {
+  const store = createMemoryPoolStateStore();
+  setPoolStateStoreForTests(store);
+  try {
+    const provider = seamProvider('phase4-share-p');
+    const pool = seamModelPool({
+      id: 'phase4-share-pool',
+      slug: 'share-pool',
+      inputCreditsPer1m: 1000,
+      outputCreditsPer1m: 2000,
+      shareWindowMinutes: 10,
+      shareMinSample: 4,
+    });
+    const memberA = seamModel({
+      id: 'phase4-share-a',
+      publicModelId: 'phase4-share-a-public',
+      providerId: provider.id,
+      poolId: pool.id,
+      poolWeight: 100,
+      poolMaxShareBps: 5000,
+      providerCostInputPer1m: 50,
+      providerCostOutputPer1m: 100,
+    });
+    const memberB = seamModel({
+      id: 'phase4-share-b',
+      publicModelId: 'phase4-share-b-public',
+      providerId: provider.id,
+      poolId: pool.id,
+      poolWeight: 100,
+      providerCostInputPer1m: 50,
+      providerCostOutputPer1m: 100,
+    });
+    const source: RouterSnapshotSource = {
+      models: [memberA, memberB],
+      providers: [provider],
+      pool: [memberA, memberB].map((row) =>
+        seamPool({
+          id: `entry-${row.id}`,
+          modelId: row.id,
+          providerId: provider.id,
+          providerModelId: `up/${row.id}`,
+        }),
+      ),
+      modelPools: [pool],
+    };
+    setRouterSnapshotLoaderForTests(async () => source);
+    invalidateRouterCache();
+
+    await recordPoolShareServe({ poolId: pool.id, modelId: memberA.id, shareWindowMinutes: pool.shareWindowMinutes });
+    await recordPoolShareServe({ poolId: pool.id, modelId: memberA.id, shareWindowMinutes: pool.shareWindowMinutes });
+    await recordPoolShareServe({ poolId: pool.id, modelId: memberB.id, shareWindowMinutes: pool.shareWindowMinutes });
+
+    const belowSample = requirePlan(await createRoutePlan('share-pool', { rng: () => 0 }));
+    assert.deepEqual((await collectRoutes(belowSample)).map((route) => route.modelId), [memberA.id, memberB.id]);
+
+    await recordPoolShareServe({ poolId: pool.id, modelId: memberA.id, shareWindowMinutes: pool.shareWindowMinutes });
+    const overCap = requirePlan(await createRoutePlan('share-pool', { rng: () => 0 }));
+    assert.equal(overCap.candidateCount, 2);
+    assert.deepEqual(
+      (await collectRoutes(overCap)).map((route) => route.modelId),
+      [memberB.id, memberA.id],
+      'over-cap A moves to overflow after primary B, but is still present',
+    );
+
+    const stickyKey = 'sticky:phase4-share-pool:key:s:overcap';
+    await writeStickyModel(stickyKey, memberA.id, 60);
+    const overCapSticky = requirePlan(await createRoutePlan('share-pool', { rng: () => 0, stickyKey }));
+    assert.deepEqual((await collectRoutes(overCapSticky)).map((route) => route.modelId), [memberB.id, memberA.id]);
+  } finally {
+    setPoolStateStoreForTests(null);
+  }
+});
+
+test('Phase4: sticky model goes first; ignored when excluded from no-loss and kept behind vision class', async () => {
+  const store = createMemoryPoolStateStore();
+  setPoolStateStoreForTests(store);
+  try {
+    const provider = seamProvider('phase4-sticky-p');
+    const pool = seamModelPool({
+      id: 'phase4-sticky-pool',
+      slug: 'sticky-pool',
+      inputCreditsPer1m: 1000,
+      outputCreditsPer1m: 2000,
+    });
+    const memberA = seamModel({
+      id: 'phase4-sticky-a',
+      publicModelId: 'phase4-sticky-a-public',
+      providerId: provider.id,
+      poolId: pool.id,
+      providerCostInputPer1m: 50,
+      providerCostOutputPer1m: 100,
+    });
+    const memberB = seamModel({
+      id: 'phase4-sticky-b',
+      publicModelId: 'phase4-sticky-b-public',
+      providerId: provider.id,
+      poolId: pool.id,
+      providerCostInputPer1m: 50,
+      providerCostOutputPer1m: 100,
+    });
+    const excluded = seamModel({
+      id: 'phase4-sticky-excluded',
+      publicModelId: 'phase4-sticky-excluded-public',
+      providerId: provider.id,
+      poolId: pool.id,
+      providerCostInputPer1m: null,
+      providerCostOutputPer1m: null,
+    });
+    const source: RouterSnapshotSource = {
+      models: [memberA, memberB, excluded],
+      providers: [provider],
+      pool: [memberA, memberB, excluded].map((row) =>
+        seamPool({
+          id: `entry-${row.id}`,
+          modelId: row.id,
+          providerId: provider.id,
+          providerModelId: `up/${row.id}`,
+        }),
+      ),
+      modelPools: [pool],
+    };
+    setRouterSnapshotLoaderForTests(async () => source);
+    invalidateRouterCache();
+
+    const stickyKey = 'sticky:phase4-sticky-pool:key:s:first';
+    await writeStickyModel(stickyKey, memberB.id, 60);
+    const plan = requirePlan(await createRoutePlan('sticky-pool', { rng: () => 0, stickyKey }));
+    assert.deepEqual((await collectRoutes(plan)).map((route) => route.modelId), [memberB.id, memberA.id]);
+
+    const excludedKey = 'sticky:phase4-sticky-pool:key:s:excluded';
+    await writeStickyModel(excludedKey, excluded.id, 60);
+    const planExcluded = requirePlan(await createRoutePlan('sticky-pool', { rng: () => 0, stickyKey: excludedKey }));
+    const excludedRoutes = await collectRoutes(planExcluded);
+    assert.deepEqual(excludedRoutes.map((route) => route.modelId), [memberA.id, memberB.id]);
+    assert.equal(excludedRoutes.some((route) => route.modelId === excluded.id), false);
+
+    // Vision ordering stays intact; sticky only reorders within the text-only class.
+    const visionPool = seamModelPool({
+      id: 'phase4-vision-pool',
+      slug: 'phase4-vision-pool',
+      inputCreditsPer1m: 1000,
+      outputCreditsPer1m: 2000,
+    });
+    const visionModel = seamModel({
+      id: 'phase4-vision-v',
+      publicModelId: 'phase4-vision-v-public',
+      providerId: provider.id,
+      poolId: visionPool.id,
+      poolWeight: 100,
+      imageTokenAllowance: 1000,
+      providerCostInputPer1m: 50,
+      providerCostOutputPer1m: 100,
+    });
+    const textOne = seamModel({
+      id: 'phase4-vision-t1',
+      publicModelId: 'phase4-vision-t1-public',
+      providerId: provider.id,
+      poolId: visionPool.id,
+      poolWeight: 100,
+      providerCostInputPer1m: 50,
+      providerCostOutputPer1m: 100,
+    });
+    const textTwo = seamModel({
+      id: 'phase4-vision-t2',
+      publicModelId: 'phase4-vision-t2-public',
+      providerId: provider.id,
+      poolId: visionPool.id,
+      poolWeight: 100,
+      providerCostInputPer1m: 50,
+      providerCostOutputPer1m: 100,
+    });
+    const visionSource: RouterSnapshotSource = {
+      models: [visionModel, textOne, textTwo],
+      providers: [provider],
+      pool: [
+        seamPool({
+          id: 'entry-p4-vision-v',
+          modelId: visionModel.id,
+          providerId: provider.id,
+          providerModelId: 'up/p4-v',
+          supportsVision: true,
+        }),
+        seamPool({
+          id: 'entry-p4-vision-t1',
+          modelId: textOne.id,
+          providerId: provider.id,
+          providerModelId: 'up/p4-t1',
+        }),
+        seamPool({
+          id: 'entry-p4-vision-t2',
+          modelId: textTwo.id,
+          providerId: provider.id,
+          providerModelId: 'up/p4-t2',
+        }),
+      ],
+      modelPools: [visionPool],
+    };
+    setRouterSnapshotLoaderForTests(async () => visionSource);
+    invalidateRouterCache();
+    const visionKey = 'sticky:phase4-vision-pool:key:s:vision';
+    await writeStickyModel(visionKey, textTwo.id, 60);
+    const visionPlan = requirePlan(
+      await createRoutePlan('phase4-vision-pool', {
+        rng: () => 0,
+        stickyKey: visionKey,
+        requiredCapabilities: ['vision'],
+      }),
+    );
+    assert.deepEqual(
+      (await collectRoutes(visionPlan)).map((route) => route.modelId),
+      [visionModel.id, textTwo.id, textOne.id],
+      'vision-capable model stays first; sticky text-only model is first within its own class',
+    );
+  } finally {
+    setPoolStateStoreForTests(null);
+  }
+});
+
+
+test('Phase4: model requests make zero pool-state store calls; sticky_ttl_seconds=0 skips sticky reads', async () => {
+  const calls = { getMany: 0, incrementMany: 0, getOne: 0, setOne: 0 };
+  const spy: PoolStateStore = {
+    async getMany() {
+      calls.getMany += 1;
+      return [];
+    },
+    async incrementMany() {
+      calls.incrementMany += 1;
+    },
+    async getOne() {
+      calls.getOne += 1;
+      return null;
+    },
+    async setOne() {
+      calls.setOne += 1;
+    },
+  };
+  setPoolStateStoreForTests(spy);
+  try {
+    const provider = seamProvider('phase4-zero-p');
+    const model = seamModel({
+      id: 'phase4-zero-model',
+      publicModelId: 'phase4-zero-model-public',
+      providerId: provider.id,
+    });
+    const modelSource: RouterSnapshotSource = {
+      models: [model],
+      providers: [provider],
+      pool: [seamPool({ id: 'entry-phase4-zero-model', modelId: model.id, providerId: provider.id, providerModelId: 'up/zero-model' })],
+      modelPools: [],
+    };
+    setRouterSnapshotLoaderForTests(async () => modelSource);
+    invalidateRouterCache();
+    const modelPlan = requirePlan(
+      await createRoutePlan(model.publicModelId, { rng: () => 0, stickyKey: 'sticky:model:key:s:h' }),
+    );
+    assert.equal(modelPlan.candidateCount, 1);
+    assert.deepEqual(calls, { getMany: 0, incrementMany: 0, getOne: 0, setOne: 0 });
+
+    const pool = seamModelPool({
+      id: 'phase4-sticky-zero-pool',
+      slug: 'phase4-sticky-zero-pool',
+      inputCreditsPer1m: 1000,
+      outputCreditsPer1m: 2000,
+      stickyTtlSeconds: 0,
+    });
+    const pooled = seamModel({
+      id: 'phase4-sticky-zero-member',
+      publicModelId: 'phase4-sticky-zero-member-public',
+      providerId: provider.id,
+      poolId: pool.id,
+      providerCostInputPer1m: 50,
+      providerCostOutputPer1m: 100,
+    });
+    const poolSource: RouterSnapshotSource = {
+      models: [pooled],
+      providers: [provider],
+      pool: [seamPool({ id: 'entry-phase4-sticky-zero', modelId: pooled.id, providerId: provider.id, providerModelId: 'up/zero' })],
+      modelPools: [pool],
+    };
+    setRouterSnapshotLoaderForTests(async () => poolSource);
+    invalidateRouterCache();
+    const zeroPlan = requirePlan(
+      await createRoutePlan('phase4-sticky-zero-pool', {
+        rng: () => 0,
+        stickyKey: 'sticky:phase4-sticky-zero-pool:key:s:h',
+      }),
+    );
+    assert.equal(zeroPlan.candidateCount, 1);
+    assert.equal(calls.getOne, 0, 'sticky_ttl_seconds=0 skips reading sticky state');
+    assert.equal(calls.getMany, 0, 'pool without share caps skips share reads');
+  } finally {
+    setPoolStateStoreForTests(null);
+  }
 });

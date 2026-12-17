@@ -1,7 +1,12 @@
-import { reserve, settle, InsufficientCreditsError, type Reservation } from '@morphic/db/billing';
+import { reserve, settle, InsufficientCreditsError, hardReserveCap, type Reservation } from '@morphic/db/billing';
 import { IMAGE_NOTICE } from './client-messages';
-import { lastMessageHasImage, stripImages } from './images';
-import { estimatePromptTokens, estimatePromptTokensForReservation } from '@morphic/shared/credits';
+import { countImages, lastMessageHasImage, stripImages } from './images';
+import {
+  computeSettledCharge,
+  estimatePromptTokens,
+  estimatePromptTokensForReservation,
+  reserveOutputCap,
+} from '@morphic/shared/credits';
 import {
   createRoutePlan,
   callProvider,
@@ -19,7 +24,9 @@ import { logRequest } from '../middleware/logger';
 import { notifyLowBalance } from '../lib/notify';
 import { alertNegativeMargin } from '../lib/alert';
 import { sanitizeCompletionBody } from '../lib/sse-sanitize';
-import { requestedOutputCap } from './request-guards';
+import { requestedOutputCap, setOutputCap } from './request-guards';
+import { readCachedTokensFromUsage } from './openai-usage';
+import { recordPoolShareServe, writeStickyModel } from './pool-state';
 
 /**
  * Shared completion orchestration: route plan -> reserve once -> dispatch/failover
@@ -44,7 +51,14 @@ export interface StartCompletionInput {
    * Build the OpenAI-shaped body after the route is resolved. Used by the
    * Anthropic edge to clamp `max_tokens` against the model's context length.
    */
-  prepareBody?: (route: ResolvedRoute) => Record<string, unknown>;
+  prepareBody?: (route: ResolvedRoute, reservedOutputCap?: number) => Record<string, unknown>;
+  /**
+   * Estimated prompt tokens for the route plan's context filter. Anthropic computes it from
+   * the translated request because it has no body before the plan; OpenAI computes it from body.
+   */
+  promptTokens?: number;
+  /** Raw client output cap before any route clamp (Anthropic passes request.max_tokens). */
+  requestedMaxTokens?: number | null;
   wantsStream: boolean;
   signal?: AbortSignal;
   /** Per-attempt total timeout (Anthropic uses 180 s). */
@@ -57,6 +71,8 @@ export interface StartCompletionInput {
    * refused before any reservation (Phase 4 / D9).
    */
   requiredCapabilities?: readonly RequiredCapability[];
+  /** Full caller-computed sticky key; passed to createRoutePlan for pool requests. */
+  stickyKey?: string;
   /** Called once the route plan is built (e.g. to set the deprecation header). */
   onPlan?: (plan: RoutePlan) => void;
   /**
@@ -84,11 +100,15 @@ export interface ProviderAlertEvent {
 export interface FinalizeInput {
   promptTokens: number;
   completionTokens: number;
+  /** Provider-reported cached input tokens (clamped on settlement). */
+  cachedTokens?: number;
   latencyMs: number;
   status?: 'success' | 'error' | 'partial';
   errorType?: string | null;
   error?: string | null;
   streamed: boolean;
+  /** Record upstream cost on an error row only when provider tokens were actually produced. */
+  recordUpstreamCost?: boolean;
 }
 
 export interface FinalizedCompletion {
@@ -112,6 +132,7 @@ export interface CompletionRefusal {
     | 'provider_not_configured'
     | 'provider_unavailable'
     | 'unsupported_capability'
+    | 'prompt_too_long'
     | 'insufficient_credits'
     | 'in_flight_budget_exhausted';
   route: ResolvedRoute | null;
@@ -149,6 +170,17 @@ export interface CompletionSuccess {
   notice: string | null;
   /** Resolves to a billing refusal only when speculative reservation was denied. */
   reserveRefusal(): Promise<CompletionRefusal | null>;
+  /**
+   * Charge a response will report (and settlement will store) for these counts. Awaits the
+   * reservation for speculative streams; null/refused reservations charge 0. Uses the exact
+   * pricing and shared pure function finalize/settle use.
+   */
+  estimateCharge(input: {
+    promptTokens: number;
+    completionTokens: number;
+    cachedTokens?: number;
+    status?: 'success' | 'error' | 'partial';
+  }): Promise<number>;
   finalize(input: FinalizeInput): Promise<FinalizedCompletion>;
 }
 
@@ -359,6 +391,8 @@ type AttemptResult =
       upstreamStatus: UpstreamErrorInput;
       error: string;
       res?: Response;
+      /** Known usage from a post-200 body that failed validation (still a real upstream cost). */
+      upstreamUsage?: { promptTokens: number; completionTokens: number; cachedTokens?: number };
     };
 
 export async function startCompletion(input: StartCompletionInput): Promise<CompletionResult> {
@@ -369,8 +403,12 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
 
   let plan: RoutePlan;
   try {
+    const planPromptTokens =
+      input.promptTokens ?? (input.body ? estimateBodyTokensForReservation(input.body) : 0);
     const created = await createRoutePlan(publicModelId, {
       requiredCapabilities: input.requiredCapabilities,
+      promptTokens: planPromptTokens,
+      stickyKey: input.stickyKey,
     });
     if (created.kind === 'not_found') {
       logRequest({
@@ -478,6 +516,36 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
       };
     }
 
+    if (plan.promptTooLong) {
+      logRequest({
+        requestId,
+        userId,
+        apiKeyId,
+        modelAlias: publicModelId,
+        resolvedModelId: plan.modelId,
+        providerName: null,
+        servedProviderId: null,
+        servedProviderModelId: null,
+        attempts: 0,
+        failoverReasons: [],
+        attemptLatenciesMs: [],
+        promptTokens: null,
+        completionTokens: null,
+        creditsConsumed: null,
+        latencyMs: Date.now() - startedAt,
+        gatewayLatencyMs: Date.now() - startedAt,
+        status: 'error',
+        errorType: 'prompt_too_long',
+        streamed: wantsStream,
+      });
+      return {
+        kind: 'refusal',
+        reason: 'prompt_too_long',
+        route: null,
+        message: 'prompt is too long for this pool',
+      };
+    }
+
     if (plan.candidateCount === 0) {
       logRequest({
         requestId,
@@ -539,12 +607,38 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
     };
   }
 
-  const originalBody = input.prepareBody ? input.prepareBody(route) : input.body;
+  const isPool = plan.poolId !== null;
+  const rawRequestedMaxTokens =
+    input.requestedMaxTokens !== undefined
+      ? input.requestedMaxTokens
+      : input.body
+        ? requestedOutputCap(input.body)
+        : null;
+  const reservedOutputCap = isPool
+    ? reserveOutputCap({
+        promptTokens: input.promptTokens ?? 0,
+        requestedMaxTokens: rawRequestedMaxTokens,
+        modelContextLength: plan.contextLength,
+        hardReserveCap: hardReserveCap(),
+        pricing: plan.pricing,
+      })
+    : null;
+  const originalBody = input.prepareBody
+    ? input.prepareBody(route, reservedOutputCap ?? undefined)
+    : input.body;
   if (!originalBody) throw new Error('startCompletion requires body or prepareBody');
   /** A candidate that cannot read images gets the request with a note in their place. */
   const forRoute = (candidate: ResolvedRoute, body: Record<string, unknown>) =>
     candidate.supportsVision ? body : stripImages(body);
-  const initialBody = forRoute(route, originalBody);
+  /** Pool requests send the reserved output cap on every attempt, even when the client sent none. */
+  const prepareAttemptBody = (candidate: ResolvedRoute, body: Record<string, unknown>) => {
+    const routed = forRoute(candidate, body);
+    if (reservedOutputCap == null) return routed;
+    const capped = { ...routed };
+    setOutputCap(capped, reservedOutputCap);
+    return capped;
+  };
+  const initialBody = prepareAttemptBody(route, originalBody);
   const sentNewImage = lastMessageHasImage(originalBody);
 
   /** Dispatch one candidate. For non-stream, read and validate the body here so it can fail over. */
@@ -646,6 +740,19 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
       try {
         input.validateNonStreamBody(sanitized.json);
       } catch {
+        const rawUsage = sanitized.json.usage;
+        const usage =
+          typeof rawUsage === 'object' && rawUsage !== null
+            ? (rawUsage as { prompt_tokens?: unknown; completion_tokens?: unknown })
+            : null;
+        const upstreamUsage =
+          typeof usage?.prompt_tokens === 'number' && typeof usage?.completion_tokens === 'number'
+            ? {
+                promptTokens: usage.prompt_tokens,
+                completionTokens: usage.completion_tokens,
+                cachedTokens: readCachedTokensFromUsage(rawUsage),
+              }
+            : undefined;
         return {
           ok: false,
           norm: normalizeUpstreamError('invalid_body'),
@@ -653,6 +760,7 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
           upstreamStatus: 'invalid_body',
           error: 'invalid upstream body: unusable response',
           res,
+          ...(upstreamUsage ? { upstreamUsage } : {}),
         };
       }
     }
@@ -661,12 +769,19 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
   };
 
   const promptTokens = estimateBodyTokens(initialBody);
+  const reservationPromptTokens = isPool
+    ? estimateBodyTokensForReservation(initialBody) +
+      countImages(originalBody) * (plan.maxImageTokenAllowance ?? 0)
+    : estimateBodyTokensForReservation(initialBody);
+  const reservationRequestedMaxTokens = isPool
+    ? rawRequestedMaxTokens
+    : requestedOutputCap(initialBody);
   // The reservation is a transaction of several round trips to the database, so it adds a few hundred
   // milliseconds before anything is dispatched. For a user whose last reservation went through, the
   // request is dispatched and streamed while it runs. If it is then refused, the upstream call is aborted
   // and the request is not charged, so a user whose balance has just run out gets at most that short
-  // window of output for free. Everyone else waits for the reservation before anything is dispatched.
-  const speculative = recentlyReserved(userId);
+  // window of output for free. Pool requests never speculate: they always wait for the reservation.
+  const speculative = !isPool && recentlyReserved(userId);
   const speculate = new AbortController();
   const attemptSignal = speculative
     ? input.signal
@@ -678,10 +793,11 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
   const reservationP: Promise<Reservation | null> = reserve({
     userId,
     apiKeyId,
-    model: { id: plan.modelId, contextLength: plan.contextLength, pricing: plan.pricing },
-    promptTokens: estimateBodyTokensForReservation(initialBody),
-    requestedMaxTokens: requestedOutputCap(initialBody),
+    model: { id: isPool ? null : plan.modelId, contextLength: plan.contextLength, pricing: plan.pricing },
+    promptTokens: reservationPromptTokens,
+    requestedMaxTokens: reservationRequestedMaxTokens,
     requestId,
+    modelAgnosticOnly: isPool,
   }).then(
     (reservation) => {
       markReserved(userId, true);
@@ -734,7 +850,7 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
 
   const gatewayLatencyMs = Date.now() - startedAt;
 
-  const maxAttempts = maxPoolAttempts();
+  const maxAttempts = plan.maxAttempts ?? maxPoolAttempts();
   const attempts: CompletionAttempt[] = [];
   let lastFailure: Extract<AttemptResult, { ok: false }> & { route: ResolvedRoute } | null = null;
   let success: Extract<AttemptResult, { ok: true }> | null = null;
@@ -819,7 +935,10 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
     const next = await plan.next();
     if (!next) break; // return the last failure's envelope
     route = next;
-    currentBody = forRoute(route, input.prepareBody ? input.prepareBody(route) : originalBody);
+    currentBody = prepareAttemptBody(
+      route,
+      input.prepareBody ? input.prepareBody(route, reservedOutputCap ?? undefined) : originalBody,
+    );
   }
 
   const servedRoute = route;
@@ -831,6 +950,7 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
     upstreamStatus: UpstreamErrorInput;
     error: string;
     res?: Response;
+    upstreamUsage?: { promptTokens: number; completionTokens: number; cachedTokens?: number };
   }): Promise<CompletionFailure | CompletionRefusal> => {
     const reservation = await reservationP;
     if (!reservation) return refuse();
@@ -851,12 +971,19 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
       if (retryAfterSec === undefined) retryAfterSec = 5;
     }
 
+    const settlePromptTokens = failure.upstreamUsage?.promptTokens ?? promptTokens;
+    const settleCompletionTokens = failure.upstreamUsage?.completionTokens ?? 0;
+    const settleCachedTokens = failure.upstreamUsage?.cachedTokens ?? 0;
     const settleRes = await settle({
       reservation,
       app,
       userId,
-      promptTokens,
-      completionTokens: 0,
+      servedModelId: failure.route.modelId,
+      providerId: failure.route.providerId,
+      poolId: failure.route.poolId,
+      promptTokens: settlePromptTokens,
+      completionTokens: settleCompletionTokens,
+      cachedTokens: settleCachedTokens,
       pricing: failure.route.pricing,
       upstreamPricing: failure.route.upstreamPricing,
       requestId,
@@ -864,7 +991,18 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
       error: failure.error,
       latencyMs: Date.now() - startedAt,
       streamed: wantsStream,
+      recordUpstreamCost: failure.upstreamUsage !== undefined,
     });
+    const alertModel = failure.route.poolId
+      ? `pool:${plan.poolSlug ?? publicModelId} (${failure.route.servedPublicModelId})`
+      : publicModelId;
+    if (
+      !settleRes.unlimitedPass &&
+      settleRes.upstreamCostCredits != null &&
+      settleRes.actualCredits < settleRes.upstreamCostCredits
+    ) {
+      void alertNegativeMargin(alertModel, settleRes.actualCredits, settleRes.upstreamCostCredits);
+    }
     logRequest({
       requestId,
       userId,
@@ -877,8 +1015,8 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
       attempts: attempts.length,
       failoverReasons: failoverReasonsFrom(attempts),
       attemptLatenciesMs: attempts.map((attempt) => attempt.latencyMs),
-      promptTokens,
-      completionTokens: 0,
+      promptTokens: settlePromptTokens,
+      completionTokens: settleCompletionTokens,
       creditsConsumed: settleRes.actualCredits,
       latencyMs: Date.now() - startedAt,
       gatewayLatencyMs,
@@ -927,8 +1065,12 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
       reservation,
       app,
       userId,
+      servedModelId: servedRoute.modelId,
+      providerId: servedRoute.providerId,
+      poolId: servedRoute.poolId,
       promptTokens: metrics.promptTokens,
       completionTokens: metrics.completionTokens,
+      cachedTokens: metrics.cachedTokens ?? 0,
       pricing: servedRoute.pricing,
       upstreamPricing: servedRoute.upstreamPricing,
       requestId,
@@ -936,14 +1078,18 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
       error: metrics.error ?? null,
       latencyMs: metrics.latencyMs,
       streamed: metrics.streamed,
+      recordUpstreamCost: metrics.recordUpstreamCost,
     });
     if (reservation?.sourceType === 'balance') void notifyLowBalance(userId);
+    const alertModel = servedRoute.poolId
+      ? `pool:${plan.poolSlug ?? publicModelId} (${servedRoute.servedPublicModelId})`
+      : publicModelId;
     if (
       !settleRes.unlimitedPass &&
       settleRes.upstreamCostCredits != null &&
       settleRes.actualCredits < settleRes.upstreamCostCredits
     ) {
-      void alertNegativeMargin(publicModelId, settleRes.actualCredits, settleRes.upstreamCostCredits);
+      void alertNegativeMargin(alertModel, settleRes.actualCredits, settleRes.upstreamCostCredits);
     }
     const refusal =
       reserveError instanceof InsufficientCreditsError ? billingRefusal(reserveError, firstRoute) : null;
@@ -977,6 +1123,23 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
       errorType: refusal?.reason ?? metrics.errorType ?? null,
       servedProviderId: servedRoute.providerId,
     });
+    if (servedRoute.poolId && (status === 'success' || status === 'partial')) {
+      const poolId = servedRoute.poolId;
+      const poolWrites: Promise<unknown>[] = [];
+      if (plan.poolShareWindowMinutes != null) {
+        poolWrites.push(
+          recordPoolShareServe({
+            poolId,
+            modelId: servedRoute.modelId,
+            shareWindowMinutes: plan.poolShareWindowMinutes,
+          }),
+        );
+      }
+      if (input.stickyKey && plan.poolStickyTtlSeconds != null && plan.poolStickyTtlSeconds > 0) {
+        poolWrites.push(writeStickyModel(input.stickyKey, servedRoute.modelId, plan.poolStickyTtlSeconds));
+      }
+      if (poolWrites.length > 0) await Promise.allSettled(poolWrites);
+    }
     return settleRes;
   };
 
@@ -994,6 +1157,19 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
     reserveRefusal: async () => {
       await reservationP;
       return reserveError instanceof InsufficientCreditsError ? billingRefusal(reserveError, firstRoute) : null;
+    },
+    estimateCharge: async (chargeInput) => {
+      const reservation = await reservationP;
+      if (!reservation) return 0;
+      return computeSettledCharge({
+        promptTokens: chargeInput.promptTokens,
+        completionTokens: chargeInput.completionTokens,
+        cachedTokens: chargeInput.cachedTokens ?? 0,
+        pricing: servedRoute.pricing,
+        status: chargeInput.status ?? 'success',
+        estimatedCredits: reservation.estimatedCredits,
+        unlimitedPass: reservation.unlimitedPass,
+      });
     },
     finalize,
   };

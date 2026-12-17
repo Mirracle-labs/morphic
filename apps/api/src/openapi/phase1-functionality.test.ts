@@ -180,6 +180,9 @@ test('11. Helper Functions: claudeAliasEntry generates valid Anthropic alias mod
   assert.equal(entry.status, 'active');
   assert.equal(entry.context_length, 200_000);
   assert.deepEqual(entry.capabilities, ['tools', 'vision', 'reasoning']);
+  assert.equal('pricing' in entry, false, 'pricing is omitted when no snapshot model is resolved');
+  const priced = claudeAliasEntry({ input_credits_per_1m: 123, output_credits_per_1m: 456 });
+  assert.deepEqual(priced.pricing, { input_credits_per_1m: 123, output_credits_per_1m: 456 });
 });
 
 test('12. Helper Functions: hasForwardedData correctly identifies valid SSE payloads', () => {

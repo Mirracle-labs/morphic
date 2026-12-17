@@ -4,6 +4,7 @@ import { headers } from 'next/headers';
 import { getSessionSafe } from '@/lib/auth';
 import { loadPublicPackages } from '@/lib/public-packages';
 import { loadPublicModels } from '@/lib/models-data';
+import { getIdrPerUsd, IDR_PER_USD } from '@/lib/money';
 import Navbar from '@/components/Navbar';
 import PricingPlans from '@/components/PricingPlans';
 import PricingCalculator from '@/components/PricingCalculator';
@@ -25,7 +26,7 @@ export default async function PricingPage() {
   } catch (err) {
     console.warn('[PricingPage] Session check failed, rendering as guest:', err);
   }
-  const [packages, models] = await Promise.all([
+  const [packages, models, idrPerUsd] = await Promise.all([
     loadPublicPackages().catch((err) => {
       console.warn('[PricingPage] Package catalogue read failed:', err);
       return [];
@@ -36,6 +37,10 @@ export default async function PricingPage() {
         console.warn('[PricingPage] Model list read failed:', err);
         return [];
       }),
+    getIdrPerUsd().catch((err) => {
+      console.warn('[PricingPage] IDR/USD rate read failed:', err);
+      return IDR_PER_USD;
+    }),
   ]);
 
   return (
@@ -44,16 +49,16 @@ export default async function PricingPage() {
       <Navbar session={session} />
 
       {/* 2. Core Pricing Tiers & Daily Passes */}
-      <PricingPlans packages={packages} isLoggedIn={!!session} showPricingHubLink={false} />
+      <PricingPlans packages={packages} idrPerUsd={idrPerUsd} isLoggedIn={!!session} showPricingHubLink={false} />
 
       {/* 3. Cost calculator over the live model prices */}
-      <PricingCalculator models={models} isLoggedIn={!!session} />
+      <PricingCalculator models={models} isLoggedIn={!!session} idrPerUsd={idrPerUsd} />
 
       {/* 4. Comprehensive Feature Comparison Matrix */}
-      <PricingComparisonTable packages={packages} isLoggedIn={!!session} />
+      <PricingComparisonTable packages={packages} idrPerUsd={idrPerUsd} isLoggedIn={!!session} />
 
       {/* 5. Dedicated Billing & Payment FAQ */}
-      <PricingFaq packages={packages} />
+      <PricingFaq packages={packages} idrPerUsd={idrPerUsd} />
 
       {/* 6. Closing: every model into one key */}
       <ClosingKey />

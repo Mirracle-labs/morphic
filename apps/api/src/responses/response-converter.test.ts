@@ -136,3 +136,51 @@ test('6. Missing usage results in usage: null', () => {
   assert.equal(res.usage, null);
 });
 
+
+test('mapUsage reports cached_tokens from chat prompt_tokens_details', () => {
+  const usage = mapUsage({
+    prompt_tokens: 100,
+    completion_tokens: 50,
+    total_tokens: 150,
+    prompt_tokens_details: { cached_tokens: 80 },
+  });
+  assert.deepEqual(usage, {
+    input_tokens: 100,
+    input_tokens_details: { cached_tokens: 80 },
+    output_tokens: 50,
+    output_tokens_details: { reasoning_tokens: 0 },
+    total_tokens: 150,
+  });
+  assert.equal(
+    mapUsage({
+      prompt_tokens: 100,
+      completion_tokens: 50,
+      total_tokens: 150,
+      prompt_tokens_details: { cached_tokens: -4 },
+    })?.input_tokens_details.cached_tokens,
+    0,
+  );
+  assert.equal(
+    mapUsage({
+      prompt_tokens: 10,
+      completion_tokens: 5,
+      total_tokens: 15,
+      prompt_tokens_details: { cached_tokens: 99 },
+    })?.input_tokens_details.cached_tokens,
+    10,
+    'cached tokens are clamped to prompt_tokens like billing and Anthropic usage',
+  );
+});
+
+
+test('mapUsage copies charge_credits when present and omits it for legacy usage', () => {
+  const withCharge = mapUsage({
+    prompt_tokens: 100,
+    completion_tokens: 50,
+    total_tokens: 150,
+    charge_credits: 110,
+  });
+  assert.equal(withCharge?.charge_credits, 110);
+  const legacy = mapUsage({ prompt_tokens: 100, completion_tokens: 50, total_tokens: 150 });
+  assert.equal(legacy !== null && 'charge_credits' in legacy, false);
+});

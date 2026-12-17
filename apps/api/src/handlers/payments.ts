@@ -22,6 +22,7 @@ import {
   settlePaypalPayment,
 } from '../lib/payments/paypal-reconcile';
 import { transitionPayment, saveCaptureId, flagPaymentNeedsReview } from '../lib/payments/payment-state';
+import { getIdrPerUsd } from '../lib/app-settings';
 
 // Duitku QRIS channels are merchant-configurable; primary is used by default.
 export const ALLOWED_DUITKU_PAYMENT_METHODS = new Set([
@@ -165,8 +166,9 @@ export async function handleCreatePayment(c: Context): Promise<Response> {
   // Gift cards carry plain credits; a model-bound package has no credit-code equivalent.
   if (gift && pkg.modelId) return c.json(invalidGiftCard, 400);
 
-  // Step 7: Determine IDR amount (USD packages converted at IDR_PER_USD)
-  const amountIDR = packagePriceIdr(pkg.priceCents, pkg.currency);
+  // Step 7: Determine IDR amount (USD packages converted at app_settings.idr_per_usd)
+  const idrPerUsd = await getIdrPerUsd();
+  const amountIDR = packagePriceIdr(pkg.priceCents, pkg.currency, idrPerUsd);
 
   // Step 8: Fetch user info for Duitku email and customer VA name confirmation
   const [user] = await db
@@ -474,8 +476,9 @@ export async function handlePaypalCreateOrder(c: Context): Promise<Response> {
 
   if (gift && pkg.modelId) return c.json(invalidGiftCard, 400);
 
-  // Step 4: Determine USD cents amount (IDR packages converted at IDR_PER_USD)
-  const usdAmountCents = packagePriceUsdCents(pkg.priceCents, pkg.currency);
+  // Step 4: Determine USD cents amount (IDR packages converted at app_settings.idr_per_usd)
+  const idrPerUsd = await getIdrPerUsd();
+  const usdAmountCents = packagePriceUsdCents(pkg.priceCents, pkg.currency, idrPerUsd);
   const paymentCurrency = 'USD' as const;
 
   // Step 5: Generate idempotency key & insert new pending payment row

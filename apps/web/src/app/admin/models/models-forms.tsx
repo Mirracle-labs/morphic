@@ -5,17 +5,28 @@ import Link from 'next/link';
 import { AlertTriangle, Check, Loader2, X } from 'lucide-react';
 import { saveModel, saveModelPoolEntry, type ModelActionResult } from '@/lib/admin-actions';
 import { useTranslation } from '@/lib/i18n';
-import { MODEL_TIERS } from '@morphic/shared/credits';
 
 export interface ProviderOption {
   id: string;
   name: string;
 }
 
+export interface ModelPoolOption {
+  id: string;
+  slug: string;
+  displayName: string;
+  status: string;
+}
+
 export interface PoolModelOption {
   id: string;
   publicModelId: string;
   contextLength: number;
+}
+
+export function poolOptionLabel(pool: ModelPoolOption, en: boolean): string {
+  const status = pool.status === 'inactive' ? (en ? ' - inactive' : ' - nonaktif') : '';
+  return `${pool.displayName} (${pool.slug})${status}`;
 }
 
 /** Inline tooltip — accessible via hover and keyboard focus. */
@@ -135,8 +146,9 @@ function useModelActionForm(action: (fd: FormData) => Promise<ModelActionResult>
 }
 
 /** Client wrapper for creating a new AI catalog model with inline error/success feedback. */
-export function AddModelForm({ providers }: { providers: ProviderOption[] }) {
-  const { t } = useTranslation();
+export function AddModelForm({ providers, pools }: { providers: ProviderOption[]; pools: ModelPoolOption[] }) {
+  const { t, locale } = useTranslation();
+  const en = locale === 'en';
   const { formRef, isPending, toast, clearToast, handleSubmit } = useModelActionForm(saveModel);
   const hasProviders = providers.length > 0;
 
@@ -225,7 +237,7 @@ export function AddModelForm({ providers }: { providers: ProviderOption[] }) {
         <Field
           label="Description"
           tip="Short description of what this model is good for."
-          span="col-span-2"
+          span="sm:col-span-2"
         >
           <input
             name="description"
@@ -239,7 +251,7 @@ export function AddModelForm({ providers }: { providers: ProviderOption[] }) {
         <Field
           label="Capabilities"
           tip="Comma-separated: coding, reasoning, chat, multimodal, vision. Images are sent only to models marked vision or multimodal."
-          span="col-span-2"
+          span="sm:col-span-2"
         >
           <input
             name="capabilities"
@@ -268,26 +280,93 @@ export function AddModelForm({ providers }: { providers: ProviderOption[] }) {
         </Field>
 
         <Field
-          label="Tier"
-          tip="frontier, thinking, or flash: bills at the tier's fixed price and ignores the credit fields below. Empty = priced per model."
+          label={en ? 'Pool' : 'Pool'}
+          tip={
+            en
+              ? 'Model pool this model belongs to. Calls by its own ID still use the model price below.'
+              : 'Pool model tempat model ini bergabung. Panggilan lewat ID model tetap memakai harga model di bawah.'
+          }
         >
           <select
-            name="tier"
-            aria-label="Tier"
-            className="w-full px-3 py-2 text-xs rounded-xl border border-neutral-200 bg-neutral-50 text-neutral-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950 disabled:opacity-60"
+            name="poolId"
+            aria-label={en ? 'Pool' : 'Pool'}
+            className="w-full min-w-0 px-3 py-2 text-xs rounded-xl border border-neutral-200 bg-neutral-50 text-neutral-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950 disabled:opacity-60"
             disabled={isPending}
             defaultValue=""
           >
-            <option value="">Per model</option>
-            {MODEL_TIERS.map((t) => (
-              <option key={t} value={t}>{t}</option>
+            <option value="">{en ? 'No pool' : 'Tanpa pool'}</option>
+            {pools.map((pool) => (
+              <option key={pool.id} value={pool.id}>{poolOptionLabel(pool, en)}</option>
             ))}
           </select>
         </Field>
 
         <Field
+          label={en ? 'Pool weight' : 'Bobot pool'}
+          tip={
+            en
+              ? 'Weight 0: used only when the other models in the pool fail.'
+              : 'Bobot 0: hanya dipakai saat model lain dalam pool gagal.'
+          }
+        >
+          <input
+            name="poolWeight"
+            aria-label={en ? 'Pool weight' : 'Bobot pool'}
+            className="w-full px-3 py-2 text-xs rounded-xl border border-neutral-200 bg-neutral-50 text-neutral-900 font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950 disabled:opacity-60"
+            type="number"
+            min={0}
+            step={1}
+            defaultValue={100}
+            disabled={isPending}
+          />
+        </Field>
+
+        <Field
+          label={en ? 'Max share (%)' : 'Batas pangsa (%)'}
+          tip={
+            en
+              ? 'Maximum share of pool traffic this model may take, in percent. Leave empty for no cap.'
+              : 'Porsi maksimum trafik pool untuk model ini dalam persen. Kosongkan bila tanpa batas.'
+          }
+        >
+          <input
+            name="poolMaxShareBps"
+            aria-label={en ? 'Max share percent' : 'Persentase batas pangsa'}
+            className="w-full px-3 py-2 text-xs rounded-xl border border-neutral-200 bg-neutral-50 text-neutral-900 font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950 disabled:opacity-60"
+            type="number"
+            min={0}
+            max={100}
+            step={0.01}
+            disabled={isPending}
+          />
+        </Field>
+
+        <Field
+          label={en ? 'Image token allowance' : 'Kuota token gambar'}
+          tip={
+            en
+              ? 'Maximum image tokens charged per request through a pool. Leave empty so this model takes no images through a pool.'
+              : 'Token gambar maksimum yang ditagih per request lewat pool. Kosongkan agar model ini tidak menerima gambar lewat pool.'
+          }
+        >
+          <input
+            name="imageTokenAllowance"
+            aria-label={en ? 'Image token allowance' : 'Kuota token gambar'}
+            className="w-full px-3 py-2 text-xs rounded-xl border border-neutral-200 bg-neutral-50 text-neutral-900 font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950 disabled:opacity-60"
+            type="number"
+            min={0}
+            step={1}
+            disabled={isPending}
+          />
+        </Field>
+
+        <Field
           label="Input Credits / 1M"
-          tip="Credits charged per 1 million input (prompt) tokens. Required unless a tier is set."
+          tip={
+            en
+              ? 'Credits charged per 1 million input (prompt) tokens. Empty uses the sell price from the upstream input cost when that cost is set; otherwise required.'
+              : 'Kredit yang ditagih per 1 juta token input (prompt). Kosong memakai harga jual dari biaya input upstream bila biaya itu diisi; bila tidak, wajib diisi.'
+          }
         >
           <input
             name="inputCreditsPer1m"
@@ -303,7 +382,11 @@ export function AddModelForm({ providers }: { providers: ProviderOption[] }) {
 
         <Field
           label="Output Credits / 1M"
-          tip="Credits charged per 1 million output (completion) tokens."
+          tip={
+            en
+              ? 'Credits charged per 1 million output (completion) tokens. Empty uses the sell price from the upstream output cost when that cost is set; otherwise required.'
+              : 'Kredit yang ditagih per 1 juta token output (completion). Kosong memakai harga jual dari biaya output upstream bila biaya itu diisi; bila tidak, wajib diisi.'
+          }
         >
           <input
             name="outputCreditsPer1m"
@@ -312,6 +395,83 @@ export function AddModelForm({ providers }: { providers: ProviderOption[] }) {
             type="number"
             placeholder="300"
             min={1}
+            step={1}
+            disabled={isPending}
+          />
+        </Field>
+
+        <Field
+          label="Upstream cost in / 1M"
+          tip={
+            en
+              ? 'What the provider charges us per 1M input tokens, in credits. Leave blank if unknown.'
+              : 'Biaya provider per 1M token input, dalam kredit. Kosongkan bila belum diketahui.'
+          }
+        >
+          <input
+            name="providerCostInputPer1m"
+            aria-label="Upstream input cost in credits per 1M"
+            className="w-full px-3 py-2 text-xs rounded-xl border border-neutral-200 bg-neutral-50 text-neutral-900 font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950 disabled:opacity-60"
+            type="number"
+            min={0}
+            step={1}
+            disabled={isPending}
+          />
+        </Field>
+
+        <Field
+          label="Upstream cost out / 1M"
+          tip={
+            en
+              ? 'What the provider charges us per 1M output tokens, in credits. Used for negative-margin alerts.'
+              : 'Biaya provider per 1M token output, dalam kredit. Dipakai untuk peringatan margin negatif.'
+          }
+        >
+          <input
+            name="providerCostOutputPer1m"
+            aria-label="Upstream output cost in credits per 1M"
+            className="w-full px-3 py-2 text-xs rounded-xl border border-neutral-200 bg-neutral-50 text-neutral-900 font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950 disabled:opacity-60"
+            type="number"
+            min={0}
+            step={1}
+            disabled={isPending}
+          />
+        </Field>
+
+        <Field
+          label={en ? 'Cached input credits / 1M' : 'Kredit input cache / 1M'}
+          tip={
+            en
+              ? 'Credits charged per 1M cached input tokens. Leave empty to use the input price.'
+              : 'Kredit yang ditagih per 1M token input cache. Kosongkan untuk memakai harga input.'
+          }
+        >
+          <input
+            name="cachedInputCreditsPer1m"
+            aria-label={en ? 'Cached input credits per 1 million tokens' : 'Kredit input cache per 1 juta token'}
+            className="w-full px-3 py-2 text-xs rounded-xl border border-neutral-200 bg-neutral-50 text-neutral-900 placeholder:text-neutral-500 font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950 disabled:opacity-60"
+            type="number"
+            placeholder={en ? 'Same as input' : 'Sama dengan input'}
+            min={1}
+            step={1}
+            disabled={isPending}
+          />
+        </Field>
+
+        <Field
+          label={en ? 'Upstream cached input cost / 1M' : 'Biaya input cache upstream / 1M'}
+          tip={
+            en
+              ? 'What the provider charges us per 1M cached input tokens, in credits. Leave blank to use the upstream input cost.'
+              : 'Biaya provider per 1M token input cache, dalam kredit. Kosongkan untuk memakai biaya input upstream.'
+          }
+        >
+          <input
+            name="providerCostCachedInputPer1m"
+            aria-label={en ? 'Upstream cached input cost in credits per 1M' : 'Biaya input cache upstream dalam kredit per 1M'}
+            className="w-full px-3 py-2 text-xs rounded-xl border border-neutral-200 bg-neutral-50 text-neutral-900 font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950 disabled:opacity-60"
+            type="number"
+            min={0}
             step={1}
             disabled={isPending}
           />
@@ -453,6 +613,19 @@ export function AddPoolEntryForm({
             name="costOutputPer1m"
             type="number"
             min={0}
+            placeholder="Opsional"
+            className="w-full px-3 py-2 text-xs rounded-xl border border-neutral-200 bg-neutral-50 text-neutral-900 font-mono disabled:opacity-60"
+            disabled={isPending}
+          />
+        </Field>
+
+        <Field label="Cost Cached Input / 1M" tip="Biaya modal upstream token input cache (opsional; maks 2.147.483.647).">
+          <input
+            name="costCachedInputPer1m"
+            type="number"
+            min={0}
+            max={2_147_483_647}
+            step={1}
             placeholder="Opsional"
             className="w-full px-3 py-2 text-xs rounded-xl border border-neutral-200 bg-neutral-50 text-neutral-900 font-mono disabled:opacity-60"
             disabled={isPending}

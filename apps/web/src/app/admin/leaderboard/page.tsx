@@ -5,7 +5,7 @@ import { requireAdmin } from '@/lib/actions';
 import { getServerTranslation } from '@/lib/i18n/server';
 import { formatCredits, formatTokenEstimate } from '@/lib/utils';
 import { UserCell } from '../user-cell';
-import { IDR_PER_USD, rupiah } from '@/lib/money';
+import { getIdrPerUsd, rupiah } from '@/lib/money';
 import { memo } from '@/lib/memo';
 import { SLOW_TTL_MS } from '@/lib/refresh';
 import { AutoRefresh } from '@/components/AutoRefresh';
@@ -38,7 +38,8 @@ export default async function AdminLeaderboard({ searchParams }: { searchParams:
   const period = PERIODS.find((p) => p.key === periodParam) ?? PERIODS[1];
   const since = period.days ? new Date(Date.now() - period.days * 86_400_000) : null;
 
-  const spendIdr = sql<number>`coalesce(sum(case when ${s.payments.currency} = 'USD' then ${s.payments.amountCents}::numeric / 100 * ${IDR_PER_USD} else ${s.payments.amountCents} end), 0)::float8`;
+  const idrPerUsd = await getIdrPerUsd();
+  const spendIdr = sql<number>`coalesce(sum(case when ${s.payments.currency} = 'USD' then ${s.payments.amountCents}::numeric / 100 * ${idrPerUsd} else ${s.payments.amountCents} end), 0)::float8`;
   const paidWhere = since
     ? and(eq(s.payments.status, 'paid'), gt(s.payments.paidAt, since))
     : eq(s.payments.status, 'paid');
@@ -180,7 +181,7 @@ export default async function AdminLeaderboard({ searchParams }: { searchParams:
           <div className="border-b border-neutral-100 px-5 py-4">
             <h2 className="text-sm font-bold text-neutral-950">{en ? 'Top spenders' : 'Top spending'}</h2>
             <p className="text-[11px] text-neutral-500">
-              {en ? `Paid top-ups. USD counted at Rp ${IDR_PER_USD.toLocaleString('id-ID')}/$.` : `Top up yang lunas. USD dihitung Rp ${IDR_PER_USD.toLocaleString('id-ID')}/$.`}
+              {en ? `Paid top-ups. USD counted at Rp ${idrPerUsd.toLocaleString('id-ID')}/$.` : `Top up yang lunas. USD dihitung Rp ${idrPerUsd.toLocaleString('id-ID')}/$.`}
             </p>
           </div>
           {spenders.length === 0 ? (

@@ -45,6 +45,8 @@ interface DashboardShellProps {
   };
   /** Wallet credits, shown as money at the top-up rate. */
   balance: number;
+  /** Checkout FX rate loaded server-side from app_settings.idr_per_usd. */
+  idrPerUsd: number;
   /** Tokens left on active token packs. */
   packTokens?: number;
   /** Resolved on the server from the DB role; only controls whether the link is shown.
@@ -53,7 +55,7 @@ interface DashboardShellProps {
   children: React.ReactNode;
 }
 
-export function DashboardShell({ session, balance, packTokens = 0, isAdmin = false, children }: DashboardShellProps) {
+export function DashboardShell({ session, balance, idrPerUsd, packTokens = 0, isAdmin = false, children }: DashboardShellProps) {
   const { t, locale } = useTranslation();
   const pathname = usePathname();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -329,7 +331,7 @@ export function DashboardShell({ session, balance, packTokens = 0, isAdmin = fal
           >
             <span className="text-sm font-mono font-semibold text-neutral-950 tabular-nums">
               <span suppressHydrationWarning>
-                {fmtBalance(balance, locale === 'en')}
+                {fmtBalance(balance, locale === 'en', idrPerUsd)}
                 {packTokens > 0 && ` + ${fmtTokens(packTokens, locale === 'en')}`}
               </span>
             </span>

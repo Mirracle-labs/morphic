@@ -56,6 +56,30 @@ export function clampOutputCap(payload: Record<string, unknown>, cap: number | n
   }
 }
 
+/**
+ * Pool requests reserve an output cap and must send it upstream even when the client sent none.
+ * A client that chose only `max_completion_tokens` keeps that field alone; otherwise `max_tokens`
+ * is set/clamped and an existing `max_completion_tokens` is clamped too.
+ */
+export function setOutputCap(payload: Record<string, unknown>, cap: number): void {
+  if (!Number.isFinite(cap) || cap <= 0) return;
+  const hasMaxTokens = payload.max_tokens !== undefined;
+  const hasMaxCompletion = payload.max_completion_tokens !== undefined;
+  // A client that chose only max_completion_tokens keeps that field choice, even when its value
+  // is invalid (0, negative, string, null): replace it with the cap so upstream always gets one.
+  if (!hasMaxTokens && hasMaxCompletion) {
+    const existing = positiveNumber(payload.max_completion_tokens);
+    payload.max_completion_tokens = Math.min(existing ?? cap, cap);
+    return;
+  }
+  const existingTokens = positiveNumber(payload.max_tokens);
+  payload.max_tokens = Math.min(existingTokens ?? cap, cap);
+  if (hasMaxCompletion) {
+    const existingCompletion = positiveNumber(payload.max_completion_tokens);
+    payload.max_completion_tokens = Math.min(existingCompletion ?? cap, cap);
+  }
+}
+
 /** Remove parameters that must never reach an upstream provider. */
 export function stripMultiplierParams(payload: Record<string, unknown>): void {
   delete payload.n;

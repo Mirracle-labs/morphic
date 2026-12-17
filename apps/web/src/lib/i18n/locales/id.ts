@@ -448,6 +448,7 @@ export const id = {
         announcements: 'Changelog',
         apiKeys: 'API Key',
         margin: 'Margin',
+        pools: 'Pool',
         alerts: 'Alert',
       },
       status: {

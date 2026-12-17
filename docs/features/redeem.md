@@ -10,7 +10,7 @@ A signed-in user exchanges a code for credits or a package. Codes come from two 
 
 1. `apps/api/src/routes/redeem.ts#redeem`: body limit, origin check, session, refusal of API-key-derived sessions and rate limit.
 2. `apps/api/src/handlers/redeem.ts#handleRedeem`: lookup, expiry, then one transaction for the gift payment check, the counter, the redemption row and the reward.
-3. `packages/db/src/billing.ts#grantPackage`: how a package reward is delivered. Also `packages/db/src/billing.ts#grantCredits` and `packages/db/src/billing.ts#grantEntitlement`.
+3. `packages/db/src/billing.ts#grantPackage`: how a package reward is delivered. Also `packages/db/src/billing.ts#grantCredits` and `packages/db/src/billing.ts#grantEntitlement`. (Pool requests fund only from model-agnostic packs/balance, not model-bound redeem entitlements; see [pools.md](pools.md).)
 4. `packages/db/src/schema.ts#redeemCodes` and `packages/db/src/schema.ts#redemptions`: columns and the unique indexes.
 
 ## Rules that must not break

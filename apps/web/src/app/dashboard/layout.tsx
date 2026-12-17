@@ -3,6 +3,7 @@ export const dynamic = 'force-dynamic';
 import { redirect } from 'next/navigation';
 import { getOwnBalance, getOwnTokenPackRemaining, getSessionWithRetry, isCurrentUserAdmin } from '@/lib/actions';
 import { loginUrlForCurrentPage } from '@/lib/login-redirect';
+import { getIdrPerUsd, IDR_PER_USD } from '@/lib/money';
 import { DashboardShell } from '@/components/DashboardShell';
 
 export default async function DashboardLayout({ children }: { children: React.ReactNode }) {
@@ -20,7 +21,7 @@ export default async function DashboardLayout({ children }: { children: React.Re
   // Notifications load in the drawer itself, once per visit, instead of on every navigation.
   // The navbar shows the wallet as money (as Overview and Billing do) plus tokens left on active
   // token packs, which are entitlements and never touch the balances row.
-  const [wallet, packTokens, isAdmin] = await Promise.all([
+  const [wallet, packTokens, isAdmin, idrPerUsd] = await Promise.all([
     // cache()d per request: the dashboard home and billing pages read the same row.
     getOwnBalance().then((b) => b.credits).catch((err) => {
       console.warn('[DashboardLayout] Balance read failed:', err);
@@ -31,13 +32,17 @@ export default async function DashboardLayout({ children }: { children: React.Re
       return 0;
     }),
     isCurrentUserAdmin().catch(() => false),
+    getIdrPerUsd().catch((err) => {
+      console.warn('[DashboardLayout] IDR/USD rate read failed:', err);
+      return IDR_PER_USD;
+    }),
   ]);
 
   return (
     // Only what the shell renders crosses to the client; the session token must not reach the page.
     <DashboardShell
       session={{ user: { name: session.user.name, email: session.user.email, image: session.user.image ?? null } }}
-      balance={wallet} packTokens={packTokens} isAdmin={isAdmin}>
+      balance={wallet} idrPerUsd={idrPerUsd} packTokens={packTokens} isAdmin={isAdmin}>
       {children}
     </DashboardShell>
   );

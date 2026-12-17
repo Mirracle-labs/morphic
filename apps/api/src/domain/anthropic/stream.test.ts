@@ -178,3 +178,19 @@ test('stream: estimated output tokens are used when usage is missing', () => {
   const delta = events.find((e) => e.event === 'message_delta')!;
   assert.deepEqual(delta.data.usage, { output_tokens: 7 });
 });
+
+test('stream: cached input tokens are reported as cache_read_input_tokens on message_delta', () => {
+  const { events } = run([
+    sse({ choices: [{ delta: { content: 'hi' }, finish_reason: 'stop' }] }),
+    sse({
+      choices: [],
+      usage: {
+        prompt_tokens: 100,
+        completion_tokens: 2,
+        prompt_tokens_details: { cached_tokens: 80 },
+      },
+    }),
+  ]);
+  const delta = events.find((e) => e.event === 'message_delta')!;
+  assert.deepEqual(delta.data.usage, { output_tokens: 2, cache_read_input_tokens: 80 });
+});
