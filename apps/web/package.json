@@ -7,9 +7,9 @@
     "dev": "next dev -p 3000",
     "build": "next build",
     "start": "next start -p 3000",
-    "lint": "eslint src",
+    "lint": "eslint src test",
     "typecheck": "tsc --noEmit",
-    "test": "node --test src/lib/*.test.ts",
+    "test": "node --test test/lib/*.test.ts",
     "catalog:sync": "node scripts/sync-model-catalog.mjs",
     "contours:build": "node scripts/build-hero-contours.mjs"
   },
