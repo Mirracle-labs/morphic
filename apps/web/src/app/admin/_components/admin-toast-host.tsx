@@ -8,7 +8,7 @@ import {
   subscribeAdminToasts,
   type AdminToast,
 } from '@/lib/admin-toast';
-import { ToastBanner } from './models/models-forms';
+import { ToastBanner } from '../models/models-forms';
 
 const EMPTY_TOASTS: readonly AdminToast[] = [];
 const getServerSnapshot = (): readonly AdminToast[] => EMPTY_TOASTS;

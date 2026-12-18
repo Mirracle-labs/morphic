@@ -1,12 +1,7 @@
 'use client';
 
 import { useState, useTransition } from 'react';
-import {
-  saveModel,
-  deleteModel,
-  deactivateModel,
-  getModelDeletePreview,
-} from '@/lib/admin-actions';
+import { saveModel, deleteModel, deactivateModel, getModelDeletePreview } from '@/lib/admin-actions/models';
 import type { ModelDeletePreview } from '@morphic/db/catalog-delete';
 import { useTranslation } from '@/lib/i18n';
 import { indexText, useTableSearch } from '@/lib/table-search';

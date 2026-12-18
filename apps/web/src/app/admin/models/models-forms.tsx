@@ -3,7 +3,8 @@
 import { useRef, useState, useTransition } from 'react';
 import Link from 'next/link';
 import { AlertTriangle, Check, Loader2, X } from 'lucide-react';
-import { saveModel, saveModelPoolEntry, type ModelActionResult } from '@/lib/admin-actions';
+import { saveModel, saveModelPoolEntry } from '@/lib/admin-actions/models';
+import { type ModelActionResult } from '@/lib/admin-actions/shared';
 import { useTranslation } from '@/lib/i18n';
 
 export interface ProviderOption {

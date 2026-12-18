@@ -2,7 +2,7 @@
 
 import { useActionState, useState, type ReactNode } from 'react';
 import { Check, Copy, Loader2, Minus, Plus } from 'lucide-react';
-import { createRedeemCodes, type GenerateCodesState } from '@/lib/admin-actions';
+import { createRedeemCodes, type GenerateCodesState } from '@/lib/admin-actions/codes';
 import { useTranslation } from '@/lib/i18n';
 import { formatCredits } from '@/lib/utils';
 

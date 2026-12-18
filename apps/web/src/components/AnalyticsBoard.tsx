@@ -33,8 +33,6 @@ function downloadCsv(name: string, rows: (string | number)[][]) {
   URL.revokeObjectURL(a.href);
 }
 
-// ── Building blocks ───────────────────────────────────
-
 function Tabs<T extends string>({ value, options, onChange, label }: { value: T; options: { id: T; label: string }[]; onChange: (v: T) => void; label: string }) {
   return (
     <div role="group" aria-label={label} className="inline-flex rounded-lg bg-neutral-100 p-0.5">
@@ -141,8 +139,6 @@ function Change({ value }: { value: number | null }) {
 const Empty = ({ en, h = 'py-16' }: { en: boolean; h?: string }) => (
   <p className={`${h} text-center text-sm text-neutral-600`}>{en ? 'No usage recorded for this window yet.' : 'Belum ada pemakaian di rentang ini.'}</p>
 );
-
-// ── Stacked chart (absolute or 100%) ──────────────────
 
 function StackedChart({
   list,
@@ -280,8 +276,6 @@ const PERIODS = (en: boolean): { id: Period; label: string }[] => [
   { id: '30d', label: en ? '30 Days' : '30 Hari' },
   { id: 'all', label: 'Total' },
 ];
-
-// ── Sections ──────────────────────────────────────────
 
 interface Ctx {
   rows: DayRow[];
@@ -563,8 +557,6 @@ function PerformanceSection({ c }: { c: Ctx }) {
     </section>
   );
 }
-
-// ── Platform overview (flip digits) ───────────────────
 
 function Counter({ label, value }: { label: string; value: number }) {
   const digits = String(Math.round(value)).padStart(8, '0').split('');

@@ -1,8 +1,8 @@
 import { desc, eq } from 'drizzle-orm';
 import { db, schema as s } from '@morphic/db';
 import { requireAdmin } from '@/lib/actions';
-import { toggleRedeemCode } from '@/lib/admin-actions';
-import { ActionForm } from '../action-form';
+import { toggleRedeemCode } from '@/lib/admin-actions/codes';
+import { ActionForm } from '../_components/action-form';
 import { RedeemCodeGenerator } from '@/components/RedeemCodeGenerator';
 import { getServerTranslation } from '@/lib/i18n/server';
 import { formatCredits } from '@/lib/utils';

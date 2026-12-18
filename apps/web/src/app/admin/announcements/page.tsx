@@ -2,11 +2,11 @@ import { desc } from 'drizzle-orm';
 import { db, schema as s } from '@morphic/db';
 import { requireAdmin } from '@/lib/actions';
 import { getServerTranslation } from '@/lib/i18n/server';
-import { createAnnouncement, deleteAnnouncement } from '@/lib/admin-actions';
+import { createAnnouncement, deleteAnnouncement } from '@/lib/admin-actions/system';
 import { loadPage, readPage } from '@/lib/page-numbers';
 import { cappedCount } from '@/lib/capped-count';
 import { Pager } from '@/components/Pager';
-import { ActionForm } from '../action-form';
+import { ActionForm } from '../_components/action-form';
 
 export const dynamic = 'force-dynamic';
 

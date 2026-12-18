@@ -4,12 +4,13 @@ import { requireAdmin } from '@/lib/actions';
 import { getServerTranslation } from '@/lib/i18n/server';
 import { ALERTS, ALERTS_TTL_MS, loadAlerts } from '@/lib/admin-insights';
 import { memo } from '@/lib/memo';
-import { reconcileUserBalance, releaseStuckReservations } from '@/lib/admin-actions';
-import { ActionForm } from '../action-form';
+import { releaseStuckReservations } from '@/lib/admin-actions/system';
+import { reconcileUserBalance } from '@/lib/admin-actions/users';
+import { ActionForm } from '../_components/action-form';
 import { formatCredits, formatTokenEstimate, timeAgo } from '@/lib/utils';
 import { AutoRefresh } from '@/components/AutoRefresh';
 import { AlertTriangle, CheckCircle2 } from 'lucide-react';
-import { UserCell } from '../user-cell';
+import { UserCell } from '../_components/user-cell';
 
 export const dynamic = 'force-dynamic';
 

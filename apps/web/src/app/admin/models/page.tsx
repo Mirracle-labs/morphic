@@ -1,13 +1,13 @@
 import { asc, eq } from 'drizzle-orm';
 import { db, schema as s } from '@morphic/db';
 import { requireAdmin } from '@/lib/actions';
-import { toggleModelPoolEntry, deleteModelPoolEntry } from '@/lib/admin-actions';
+import { toggleModelPoolEntry, deleteModelPoolEntry } from '@/lib/admin-actions/models';
 import { hasAdminPermission } from '@morphic/shared/admin-rbac';
 import { getServerTranslation } from '@/lib/i18n/server';
 import { readyModelIds } from '@morphic/shared/model-readiness';
 import { ModelsTable } from './models-table';
 import { AddModelForm, AddPoolEntryForm } from './models-forms';
-import { ActionForm } from '../action-form';
+import { ActionForm } from '../_components/action-form';
 import { Cpu, Layers, Plus, Trash2 } from 'lucide-react';
 
 export default async function AdminModels() {

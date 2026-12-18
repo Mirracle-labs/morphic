@@ -85,7 +85,7 @@ with `no cost set`, state that its cost is unknown.
 6. Wait up to 30 seconds for the API to pick up pool/rate changes. Pages revalidate immediately.
 
 Pool settings are stored in `model_pools` (`packages/db/src/schema.ts`); rate updates and rescaling run
-in the `updateIdrPerUsd` server action (`apps/web/src/lib/admin-actions.ts`).
+in the `updateIdrPerUsd` server action (`apps/web/src/lib/admin-actions/pools.ts`).
 
 ### 4. Check after the change
 

@@ -13,11 +13,8 @@ import {
 import { useTranslation } from '@/lib/i18n';
 import landing from '@/data/landing.json';
 
-// One drawing, read top to bottom: every model's line bends into the Morphic gateway,
-// then a single line runs down through what the gateway does and ends at your app.
-// Scroll is the timeline; a "camera" pans the drawing so the moving tips stay near the
-// middle of the pinned viewport. No SVG filters: every frame repaints the strokes, and
-// blur filters are what make that expensive.
+// One drawing read top to bottom; scroll is the timeline and a camera pans it.
+// No SVG filters: every frame repaints the strokes and blur filters make that expensive.
 
 const INK = '#0a0a0a';
 const RAIL = '#ececec';

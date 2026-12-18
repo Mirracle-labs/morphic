@@ -8,7 +8,7 @@ import { AutoRefresh } from '@/components/AutoRefresh';
 import { memo } from '@/lib/memo';
 import { LIVE_TTL_MS, SLOW_TTL_MS } from '@/lib/refresh';
 import { KeyRound, Search } from 'lucide-react';
-import { UserCell } from '../user-cell';
+import { UserCell } from '../_components/user-cell';
 import { PERIODS, parsePeriod, keyStatus } from './period';
 import { loadPage, readPage } from '@/lib/page-numbers';
 import { cappedCount } from '@/lib/capped-count';

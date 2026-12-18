@@ -1,7 +1,7 @@
 import { redirect } from 'next/navigation';
 import { safeAdminNextPath } from '@morphic/shared/admin-step-up';
 import { requireAdminForStepUp } from '@/lib/actions';
-import { StepUpDialog } from '../step-up-dialog';
+import { StepUpDialog } from '../_components/step-up-dialog';
 
 export const dynamic = 'force-dynamic';
 
