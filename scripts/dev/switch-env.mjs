@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const rootDir = path.resolve(__dirname, '..');
+const rootDir = path.resolve(__dirname, '../..');
 
 const ROOT_ENV = path.join(rootDir, '.env');
 const DEV_ENV = path.join(rootDir, '.env.development');
@@ -156,7 +156,7 @@ function printBanner(mode, env) {
 function switchTo(mode) {
   const isProd = mode === 'prod' || mode === 'production';
   const sourceFile = isProd ? PROD_ENV : DEV_ENV;
-  const exampleFile = isProd ? path.join(rootDir, '.env.production.example') : path.join(rootDir, '.env.development.example');
+  const exampleFile = isProd ? path.join(rootDir, 'deploy/env/.env.production.example') : path.join(rootDir, 'deploy/env/.env.development.example');
 
   if (!fs.existsSync(sourceFile)) {
     if (fs.existsSync(exampleFile)) {
