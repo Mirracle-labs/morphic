@@ -16,7 +16,7 @@
 
 This document does not repeat Part A. The automated evidence is:
 
-- `apps/api/src/routes/v1-failover.test.ts` — 14 × `1E:` tests + 3 × `1F:` tests
+- `apps/api/test/routes/v1-failover.test.ts` — 14 × `1E:` tests + 3 × `1F:` tests
 - Full API suite: 300 tests, 298 pass, 2 known environment failures
 - `typecheck`: 4/4 packages
 - `lint`: 0 errors, 68 warnings

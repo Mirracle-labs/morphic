@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs API tests against a LOCAL throwaway database only. Never reads a remote URL in .env.test.
-# Usage (from repo root): bash apps/api/scripts/test-local.sh src/lib/ip.test.ts
-#                         bash apps/api/scripts/test-local.sh "src/**/*.test.ts"
+# Usage (from repo root): bash apps/api/scripts/test-local.sh test/lib/ip.test.ts
+#                         bash apps/api/scripts/test-local.sh "test/**/*.test.ts"
 set -euo pipefail
 
 export DATABASE_URL="${LOCAL_TEST_DATABASE_URL:-postgresql://morphic:morphic@127.0.0.1:5432/morphic_test}"

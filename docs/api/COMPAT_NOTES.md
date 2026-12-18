@@ -4,7 +4,7 @@ Implementation record for Protocol Phases 0–4 and Pooling Phases 0/0.5/1A–1F
 Last updated: 2026-10-23.
 
 Scope: inbound OpenAI/Anthropic compatibility for the Hono gateway (`apps/api`).
-Current gateway behaviour: `apps/api/AGENTS.md`. The pooling plan these notes follow is historical: `docs/api/plan-pooling-providers.md`.
+Current gateway behaviour: `apps/api/AGENTS.md`.
 
 > **Changed since these notes (2026-12-15).** Where they differ, `apps/api/AGENTS.md` is right: provider failures answer `503`, not `502` or `504`, with new messages; a 402 distinguishes held credits; an idle provider stream has its own message; and images are handled as described below.
 
@@ -273,7 +273,7 @@ Shipped:
   - A mid-stream break emits the sanitized `event: error` instead of a fabricated `message_stop`.
   - Idle heartbeat and normal `message_stop` behavior are unchanged.
 - `apps/api/src/routes/anthropic.ts` — `provider_unavailable` now returns `503 api_error` with `Retry-After` clamped to 1–120 seconds and message `provider unavailable`. `routing_unavailable` / `provider_not_configured` remain `503 provider not configured`.
-- `apps/api/src/routes/anthropic-failover.test.ts` (new) — 7 tests.
+- `apps/api/test/routes/anthropic-failover.test.ts` (new) — 7 tests.
 
 Audit:
 
@@ -522,7 +522,7 @@ Protocol Phase 2 modified files (already merged):
 - `apps/api/src/app.ts`
 - `apps/api/src/middleware/auth.ts`
 - `apps/api/src/routes/v1.ts`
-- `apps/api/src/routes/gateway.test.ts`
+- `apps/api/test/routes/gateway.test.ts`
 - `apps/api/src/domain/router.ts` (`totalTimeoutMs` only)
 - `packages/shared/package.json`, `packages/shared/src/index.ts`
 
@@ -538,7 +538,7 @@ Protocol Phase 2 new files (already merged):
 Protocol Phase 3 changed files (committed on `feature/api-implementation`):
 
 - `apps/api/src/routes/anthropic.ts` (modified — stream finalize, partial billing, `Retry-After`)
-- `apps/api/src/routes/anthropic-failover.test.ts` (new — 7 tests)
+- `apps/api/test/routes/anthropic-failover.test.ts` (new — 7 tests)
 
 Local config already set (gitignored):
 

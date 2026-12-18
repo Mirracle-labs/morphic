@@ -278,7 +278,7 @@ These were checked against the code on 2026-11-27 (commit `d1be774`).
 | `startAudit({ operation, flags, sourceUrl, destinationUrl, details })` writes the audit chain. | `packages/db/src/audit-report.ts` |
 | API sync wiring: `runExclusiveSync`, `createTargetedSyncQueue`, `scheduleTargetedSync`, `checkSyncOnWriteEnabled` in `apps/api/src/lib/db-sync/db-sync-queue.ts`; `runFallbackSyncJob(trigger, deps)` and `logStartupConfig` in `apps/api/src/lib/db-sync/db-failover-monitor.ts` (boot call at line ~302); periodic call in `apps/api/src/index.ts:128`. | `apps/api/src/lib/` |
 | `dbSyncTracker.block(label, fields, err)` always logs `reason=primary-behind`. | `apps/api/src/lib/db-sync/db-sync-log.ts` |
-| Integration tests use three local DBs `morphic_a_test`, `morphic_local_test`, `morphic_b_test` (derived from `.env.test` `DATABASE_URL`) and skip when they are missing. | `apps/api/src/lib/db-sync/db-switch.integration.test.ts` |
+| Integration tests use three local DBs `morphic_a_test`, `morphic_local_test`, `morphic_b_test` (derived from `.env.test` `DATABASE_URL`) and skip when they are missing. | `apps/api/test/lib/db-sync/db-switch.integration.test.ts` |
 | Tests run against **native** Postgres in WSL (Ubuntu 24.04): cluster `16 main`, port 5432, data `/var/lib/postgresql/16/main`. It does not start automatically (WSL runs without systemd). Docker is not used. Whether role `morphic` and the `morphic_*_test` DBs exist is checked in H1. | `pg_lsclusters` |
 | The API already queries the active DB **every 60 s** (`sweep-expired-reservations`, `duitku-stale-sweep`). Neon never scales to zero while the API runs, so a connected replication subscriber adds **no** compute hours. | `apps/api/src/index.ts` |
 
@@ -818,7 +818,7 @@ cold before it copies. No data loss follows from this issue as long as the URLs 
 2. `packages/db/src/cli-switch-to-cold.ts` (created in Phase 4; if it does not exist yet, change 4.4 steps 6 and 10 instead):
    put `report.warnings` into the `details` of `audit.finish` in both the dry-run exit and the final `succeeded` call.
    If a later step fails, put them into the `failed` call too. A warning alone does not stop the run: step 7 continues.
-3. `apps/api/src/lib/db-sync/db-mirror.integration.test.ts` (Phase 6): the existing tests need no change. To test the fix, add an
+3. `apps/api/test/lib/db-sync/db-mirror.integration.test.ts` (Phase 6): the existing tests need no change. To test the fix, add an
    option such as `beforeSourceCommit?: () => Promise<void>` to `CloneOptions`, call it just before `src commit`, and use it to
    end the source backend with `pg_terminate_backend`. Expect: the call resolves, `committed === true`, `warnings.length === 1`,
    and the destination matches the source. Compare after the call, on new connections. Update the test count in Phase 6 Acceptance.
@@ -1299,7 +1299,7 @@ In the root `package.json` → `scripts`, add:
 
 **Scope**
 - READ: `apps/api/**`, `packages/db/**`
-- WRITE: create `apps/api/src/lib/db-sync/db-mirror.integration.test.ts` only
+- WRITE: create `apps/api/test/lib/db-sync/db-mirror.integration.test.ts` only
 - RUN: `pnpm --filter @morphic/api test`
 - Precondition (done by the human, Phase 8 step H1): the test Postgres runs with `wal_level=logical`, and the three
   `morphic_*_test` DBs exist and are migrated. If not, the test must **skip**, not fail. Report that it skipped.

@@ -7,9 +7,9 @@
     "dev": "tsx watch --env-file-if-exists=../../.env src/index.ts",
     "build": "tsc --noEmit && tsup",
     "start": "node --env-file-if-exists=../../.env dist/index.js",
-    "lint": "eslint src",
+    "lint": "eslint src test",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --import ./src/lib/test-guard.ts --test --env-file=../../.env.test \"src/**/*.test.ts\""
+    "test": "tsx --import ./src/lib/test-guard.ts --test --env-file=../../.env.test \"test/**/*.test.ts\""
   },
   "dependencies": {
     "@hono/node-server": "^2.1.3",
