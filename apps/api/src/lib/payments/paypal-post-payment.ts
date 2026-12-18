@@ -1,4 +1,3 @@
-// ── PayPal post-payment events (refund / reversal / dispute) ──────────────────
 //
 // These events move a payment that is already `paid`. The capture-lifecycle path in
 // routes/webhooks.ts cannot carry them: the payload identifies a capture (or refund)
@@ -352,10 +351,7 @@ async function applyDisputeResolved(
     resource?.dispute_outcome?.outcome_code ?? resource?.dispute_outcome?.outcome ?? '',
   ).toUpperCase();
 
-  // The seller keeps the money when the dispute is decided in their favour OR the buyer
-  // withdraws the claim (`CANCELED_BY_BUYER`). Matching on a bare `BUYER` substring would
-  // misread that cancel as a loss and refund the seller's funds — so the cancel is carved
-  // out before the buyer branch, not after.
+  // A buyer-cancelled dispute (`CANCELED_BY_BUYER`) is not a loss: carve it out before the bare `BUYER` branch.
   if (code.includes('SELLER') || code === 'CANCELED_BY_BUYER') {
     const moved = await transitionPayment(payment.id, ['disputed'], 'paid', tx);
     if (!moved) return unexpectedDisputeState(payment, code, 'paypal_dispute_won_seller');

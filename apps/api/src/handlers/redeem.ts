@@ -81,11 +81,8 @@ export async function handleRedeem(c: Context): Promise<Response> {
     );
   }
 
-  // Redeem atomically: the cap bump, the per-user redemption row and the reward grant all
-  // commit together, so a failed grant can never burn the code (and vice versa).
-  // The redemption count is bumped with a CONDITIONAL update so concurrent redeemers cannot
-  // push a capped code past max_redemptions (audit H4); the per-user unique constraint on
-  // `redemptions` blocks double-spend.
+  // The cap bump, redemption row and reward grant commit together. The bump is a conditional update, so concurrent
+  // redeemers cannot pass max_redemptions (audit H4); the unique constraint on `redemptions` blocks double-spend.
   let reward: { type: 'credits' | 'package'; credits: number; package: { id: string; name: string } | null };
   try {
     reward = await db.transaction(async (tx) => {

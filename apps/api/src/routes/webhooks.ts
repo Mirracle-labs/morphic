@@ -127,7 +127,6 @@ webhooks.post('/mock', handleWebhookMock);
  * Docs: https://docs.duitku.com/api/id/#callback
  */
 export async function handleWebhookDuitku(c: Context): Promise<Response> {
-  // Step 1: Parse x-www-form-urlencoded POST body payload from Duitku
   let formData: URLSearchParams;
   try {
     const raw = await c.req.text();
@@ -155,19 +154,17 @@ export async function handleWebhookDuitku(c: Context): Promise<Response> {
     customerName: formData.get('customerName') ?? '',
   };
 
-  // Step 2: Verify signature using MD5(merchantCode + amount + merchantOrderId + apiKey)
+  // Verify signature using MD5(merchantCode + amount + merchantOrderId + apiKey)
   if (!verifyCallbackSignature(payload)) {
     console.error('[webhook/duitku] invalid signature for merchantOrderId:', payload.merchantOrderId);
     return c.json({ ok: false, reason: 'invalid_signature' }, 401);
   }
 
-  // Step 3: Validate resultCode is a known code ('00' = success, '01' = failed)
   if (payload.resultCode !== '00' && payload.resultCode !== '01') {
     console.error('[webhook/duitku] unexpected resultCode:', payload.resultCode, 'for order:', payload.merchantOrderId);
     return c.json({ ok: false, reason: 'invalid_result_code' }, 400);
   }
 
-  // Step 4: Check composite event idempotency key (${baseEventId}:${resultCode}) in DB
   const baseEventId = payload.publisherOrderId || payload.reference || payload.merchantOrderId;
   const eventId = `${baseEventId}:${payload.resultCode}`;
 
@@ -182,7 +179,6 @@ export async function handleWebhookDuitku(c: Context): Promise<Response> {
     return c.json({ ok: true, duplicate: true });
   }
 
-  // Step 5: Find the payment row in DB by merchantOrderId (our externalId)
   const [payment] = await db
     .select()
     .from(s.payments)
@@ -194,7 +190,6 @@ export async function handleWebhookDuitku(c: Context): Promise<Response> {
     return c.json({ ok: true, reason: 'payment_not_found' });
   }
 
-  // Step 6: Verify webhook amount matches stored amountCents
   if (Number(payload.amount) !== payment.amountCents) {
     console.error('[webhook/duitku] AMOUNT MISMATCH', {
       order: payload.merchantOrderId,
@@ -207,7 +202,7 @@ export async function handleWebhookDuitku(c: Context): Promise<Response> {
   const rawPayload = Object.fromEntries(formData.entries());
 
   if (payload.resultCode === '00') {
-    // Step 7: Perform outbound Duitku status inquiry check via API before granting credits
+    // Perform outbound Duitku status inquiry check via API before granting credits
     try {
       const verified = await checkTransactionStatus(payment.externalId);
       if (verified.statusCode !== '00' || Number(verified.amount) !== payment.amountCents) {
@@ -224,7 +219,6 @@ export async function handleWebhookDuitku(c: Context): Promise<Response> {
       return c.json({ ok: false, reason: 'gateway_verification_error' }, 502);
     }
 
-    // Step 8: Grant credits inside an atomic database transaction
     try {
       const fulfilled = await db.transaction(async (tx) => {
         await tx.insert(s.paymentEvents).values({
@@ -249,7 +243,6 @@ export async function handleWebhookDuitku(c: Context): Promise<Response> {
       return c.json({ ok: false, reason: 'internal_error' }, 500);
     }
   } else {
-    // Step 9: Process payment failure ('01') and mark payment failed if still open
     await db.transaction(async (tx) => {
       await tx.insert(s.paymentEvents).values({
         provider: 'duitku',
@@ -331,7 +324,6 @@ export async function handleWebhookPaypal(c: Context): Promise<Response> {
   // payload once — everything we store is the redacted copy.
   const safePayload = redactPaypalPayload(payload);
 
-  // Step 1: Extract PayPal Order ID from resource
   const orderId =
     payload.resource?.supplementary_data?.related_ids?.order_id ||
     payload.resource?.id;
@@ -342,7 +334,6 @@ export async function handleWebhookPaypal(c: Context): Promise<Response> {
     return c.json({ ok: true, reason: 'no_order_id', stored });
   }
 
-  // Step 2: Find payment record by externalId (which matches PayPal order ID)
   const [payment] = await db
     .select()
     .from(s.payments)
@@ -355,7 +346,6 @@ export async function handleWebhookPaypal(c: Context): Promise<Response> {
     return c.json({ ok: true, reason: 'payment_not_found', stored });
   }
 
-  // Step 3: Handle payment success events.
   if (eventType === 'PAYMENT.CAPTURE.COMPLETED') {
     // A row already parked for review or refunded must not be pulled back through the
     // fulfilment path (`processPaymentSuccess` rejects those statuses). Record and ack 200

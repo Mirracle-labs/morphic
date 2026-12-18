@@ -221,9 +221,7 @@ export async function runFallbackSyncJob(
   }
 }
 
-// ---------------------------------------------------------------------------
 // Startup logging + self-check
-// ---------------------------------------------------------------------------
 
 function isLoopbackHost(url: string): boolean {
   try {

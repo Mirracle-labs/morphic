@@ -77,7 +77,6 @@ export async function handleCreatePayment(c: Context): Promise<Response> {
     );
   }
 
-  // Step 1: Parse and validate JSON request payload
   let body: { packageId?: string; paymentMethod?: string; giftCard?: unknown };
   try {
     body = await c.req.json();
@@ -98,7 +97,6 @@ export async function handleCreatePayment(c: Context): Promise<Response> {
     );
   }
 
-  // Step 2: Validate payment method against supported whitelist
   if (paymentMethod && !ALLOWED_DUITKU_PAYMENT_METHODS.has(paymentMethod)) {
     return c.json(
       { error: { message: 'unsupported payment method', type: 'invalid_request_error', code: 'invalid_payment_method' } },
@@ -106,14 +104,12 @@ export async function handleCreatePayment(c: Context): Promise<Response> {
     );
   }
 
-  // Step 3: Validate environment configuration in production mode
   if (process.env.NODE_ENV === 'production') {
     if (!process.env.NEXT_PUBLIC_APP_URL || !process.env.NEXT_PUBLIC_API_URL) {
       throw new Error('NEXT_PUBLIC_APP_URL and NEXT_PUBLIC_API_URL must be configured when NODE_ENV=production');
     }
   }
 
-  // Step 4: Rate limit: max 5 unpaid payment attempts per user in the last hour
   const oneHourAgo = new Date(Date.now() - 60 * 60_000);
   const [pendingRow] = await db
     .select({ count: sql<number>`count(*)::int` })
@@ -133,7 +129,6 @@ export async function handleCreatePayment(c: Context): Promise<Response> {
     );
   }
 
-  // Step 5: Fetch target credit package from DB and verify active status
   const [pkg] = await db
     .select()
     .from(s.packages)
@@ -147,7 +142,6 @@ export async function handleCreatePayment(c: Context): Promise<Response> {
     );
   }
 
-  // Step 6: Validate priceCents is set and positive
   if (!pkg.priceCents || pkg.priceCents <= 0) {
     return c.json(
       { error: { message: 'package has no price set', type: 'invalid_request_error', code: 'package_no_price' } },
@@ -155,7 +149,6 @@ export async function handleCreatePayment(c: Context): Promise<Response> {
     );
   }
 
-  // Step 6b: Validate currency is supported (IDR or USD)
   if (pkg.currency !== 'IDR' && pkg.currency !== 'USD') {
     return c.json(
       { error: { message: 'unsupported package currency', type: 'invalid_request_error', code: 'invalid_currency' } },
@@ -166,11 +159,9 @@ export async function handleCreatePayment(c: Context): Promise<Response> {
   // Gift cards carry plain credits; a model-bound package has no credit-code equivalent.
   if (gift && pkg.modelId) return c.json(invalidGiftCard, 400);
 
-  // Step 7: Determine IDR amount (USD packages converted at app_settings.idr_per_usd)
   const idrPerUsd = await getIdrPerUsd();
   const amountIDR = packagePriceIdr(pkg.priceCents, pkg.currency, idrPerUsd);
 
-  // Step 8: Fetch user info for Duitku email and customer VA name confirmation
   const [user] = await db
     .select({ name: s.users.name, email: s.users.email })
     .from(s.users)
@@ -184,7 +175,6 @@ export async function handleCreatePayment(c: Context): Promise<Response> {
     );
   }
 
-  // Step 8b: Only one live QR per user. Close out earlier open Duitku invoices
   const openDuitku = await db
     .select()
     .from(s.payments)
@@ -198,13 +188,11 @@ export async function handleCreatePayment(c: Context): Promise<Response> {
     }
   }
 
-  // Step 9: Generate unique merchantOrderId under Duitku's 50-character limit
   const merchantOrderId = `morphic-${randomUUID()}`;
 
   const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? 'http://localhost:3000';
   const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8787';
 
-  // Step 10: Insert new pending payment record into DB
   const payment = await insertPayment(
     {
       userId,
@@ -219,7 +207,6 @@ export async function handleCreatePayment(c: Context): Promise<Response> {
     gift,
   );
 
-  // Step 11: Call Duitku createTransaction API
   let duitkuResult;
   try {
     const customerVaName = ((user.name || user.email.split('@')[0] || 'Customer') as string).slice(0, 20);
@@ -245,7 +232,6 @@ export async function handleCreatePayment(c: Context): Promise<Response> {
     );
   }
 
-  // Step 12: Return checkout session response to client
   const expiresAt = new Date(payment.createdAt.getTime() + DUITKU_PAYMENT_TTL_MINUTES * 60_000).toISOString();
 
   return c.json({
@@ -346,7 +332,6 @@ export async function handleGetPayment(c: Context): Promise<Response> {
     );
   }
 
-  // Step 1: Query payment record from database for authenticated user
   const [payment] = await db
     .select()
     .from(s.payments)
@@ -360,7 +345,7 @@ export async function handleGetPayment(c: Context): Promise<Response> {
     );
   }
 
-  // Step 2: If pending Duitku payment, poll status with 10s throttle window and amount check
+  // If pending Duitku payment, poll status with 10s throttle window and amount check
   if (payment.status === 'pending' && payment.provider === 'duitku') {
     const now = Date.now();
     if ((await rateLimitStore.increment(`poll:duitku:${paymentId}:${Math.floor(now / 10_000)}`, 20)) === 1) {
@@ -380,7 +365,6 @@ export async function handleGetPayment(c: Context): Promise<Response> {
     }
   }
 
-  // Step 3: Return current payment status details
   return c.json({
     id: payment.id,
     status: payment.status,
@@ -403,7 +387,6 @@ export async function handleGetPayment(c: Context): Promise<Response> {
 export async function handlePaypalCreateOrder(c: Context): Promise<Response> {
   const { userId } = c.get('userSession');
 
-  // Step 1: Parse and validate JSON request payload
   let body: { packageId?: string; giftCard?: unknown };
   try {
     body = await c.req.json();
@@ -424,7 +407,7 @@ export async function handlePaypalCreateOrder(c: Context): Promise<Response> {
     );
   }
 
-  // Step 2: Rate limit active pending payments per user (max 5 pending rows created in the last 1 hour)
+  // Rate limit active pending payments per user (max 5 pending rows created in the last 1 hour)
   const oneHourAgo = new Date(Date.now() - 60 * 60_000);
   const [pendingRow] = await db
     .select({ count: sql<number>`count(*)::int` })
@@ -444,7 +427,6 @@ export async function handlePaypalCreateOrder(c: Context): Promise<Response> {
     );
   }
 
-  // Step 3: Fetch package & validate currency === 'USD' AND status === 'active'
   const [pkg] = await db
     .select()
     .from(s.packages)
@@ -458,7 +440,6 @@ export async function handlePaypalCreateOrder(c: Context): Promise<Response> {
     );
   }
 
-  // Step 3: Validate priceCents is set and positive
   if (!pkg.priceCents || pkg.priceCents <= 0) {
     return c.json(
       { error: { message: 'package has no price set', type: 'invalid_request_error', code: 'package_no_price' } },
@@ -466,7 +447,6 @@ export async function handlePaypalCreateOrder(c: Context): Promise<Response> {
     );
   }
 
-  // Step 3b: Validate currency is supported (IDR or USD)
   if (pkg.currency !== 'IDR' && pkg.currency !== 'USD') {
     return c.json(
       { error: { message: 'unsupported package currency', type: 'invalid_request_error', code: 'invalid_currency' } },
@@ -476,12 +456,11 @@ export async function handlePaypalCreateOrder(c: Context): Promise<Response> {
 
   if (gift && pkg.modelId) return c.json(invalidGiftCard, 400);
 
-  // Step 4: Determine USD cents amount (IDR packages converted at app_settings.idr_per_usd)
+  // Determine USD cents amount (IDR packages converted at app_settings.idr_per_usd)
   const idrPerUsd = await getIdrPerUsd();
   const usdAmountCents = packagePriceUsdCents(pkg.priceCents, pkg.currency, idrPerUsd);
   const paymentCurrency = 'USD' as const;
 
-  // Step 5: Generate idempotency key & insert new pending payment row
   const idempotencyKey = randomUUID();
 
   const payment = await insertPayment(
@@ -498,7 +477,6 @@ export async function handlePaypalCreateOrder(c: Context): Promise<Response> {
     gift,
   );
 
-  // Step 6: Call PayPal createOrder API using the exact integer cents stored on the row
   const amountStr = paypal.centsToPaypalAmount(payment.amountCents);
 
   let paypalResult;
@@ -520,13 +498,11 @@ export async function handlePaypalCreateOrder(c: Context): Promise<Response> {
     );
   }
 
-  // Step 6: Update payment record with real PayPal Order ID
   await db
     .update(s.payments)
     .set({ externalId: paypalResult.orderId })
     .where(eq(s.payments.id, payment.id));
 
-  // Step 7: Return PayPal order details and approve URL
   return c.json({
     paymentId: payment.id,
     orderId: paypalResult.orderId,
@@ -540,7 +516,6 @@ export async function handlePaypalCreateOrder(c: Context): Promise<Response> {
 export async function handlePaypalCapture(c: Context): Promise<Response> {
   const { userId } = c.get('userSession');
 
-  // Step 1: Parse JSON request body & validate required parameters
   let body: { orderId?: string; paymentId?: string };
   try {
     body = await c.req.json();
@@ -559,7 +534,6 @@ export async function handlePaypalCapture(c: Context): Promise<Response> {
     );
   }
 
-  // Step 2: Fetch and validate payment record from database
   const [payment] = await db
     .select()
     .from(s.payments)
@@ -587,12 +561,10 @@ export async function handlePaypalCapture(c: Context): Promise<Response> {
     );
   }
 
-  // Step 3: Return success directly if payment is already paid
   if (payment.status === 'paid') {
     return c.json({ success: true, alreadyPaid: true, credits: payment.credits });
   }
 
-  // Step 4: Atomically claim the row as `capturing` before touching PayPal
   if (payment.status === 'failed' || payment.status === 'expired') {
     console.warn(`[payments/paypal/capture] reviving ${payment.status} payment ${paymentId} — local state disagreed with PayPal, attempting rescue`);
   }
@@ -633,7 +605,7 @@ export async function handlePaypalCapture(c: Context): Promise<Response> {
     );
   }
 
-  // Step 5: Execute PayPal captureOrder with fallback to getOrder if ORDER_ALREADY_CAPTURED happens
+  // Execute PayPal captureOrder with fallback to getOrder if ORDER_ALREADY_CAPTURED happens
   let paypalOrder: paypal.PayPalParsedOrder;
   try {
     paypalOrder = await paypal.captureOrder(orderId, paymentId);
@@ -675,7 +647,6 @@ export async function handlePaypalCapture(c: Context): Promise<Response> {
     return c.json({ status: 'pending', message: 'Payment is being verified.' }, 202);
   };
 
-  // Step 6: Handle result capture status using effectiveStatus
   if (paypalOrder.effectiveStatus === 'paid') {
     if (!paypal.capturedOrderMatches(paypalOrder, payment)) {
       return flagReview('amount/currency/order-binding mismatch on capture');
@@ -734,7 +705,6 @@ export async function handlePaypalVerify(c: Context): Promise<Response> {
     );
   }
 
-  // Step 1: Fetch PayPal payment row for authenticated user
   const [payment] = await db
     .select()
     .from(s.payments)
@@ -748,12 +718,11 @@ export async function handlePaypalVerify(c: Context): Promise<Response> {
     );
   }
 
-  // Step 2: Return immediately if status is already 'paid'
   if (payment.status === 'paid') {
     return c.json({ status: 'paid', credits: payment.credits });
   }
 
-  // Step 3: Throttle PayPal order lookup (one per payment per 10s, shared across instances)
+  // Throttle PayPal order lookup (one per payment per 10s, shared across instances)
   if ((await rateLimitStore.increment(`poll:paypal:${paymentId}:${Math.floor(Date.now() / 10_000)}`, 20)) === 1) {
     try {
       const order = await paypal.getOrder(payment.externalId);
@@ -794,6 +763,5 @@ export async function handlePaypalVerify(c: Context): Promise<Response> {
     }
   }
 
-  // Step 4: Return current payment status response
   return c.json({ status: payment.status });
 }

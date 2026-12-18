@@ -91,10 +91,8 @@ export default async function BillingPage(props: {
   const initialPackageId = PACKAGE_ID_PATTERN.test(searchParams?.pkg ?? '') ? searchParams!.pkg : undefined;
   const user = await requireUser();
 
-  // Read straight from Postgres. These reads used to go through the gateway, whose
-  // matching endpoints run exactly these queries against the same rows, so each one cost an
-  // HTTPS round trip to another region for data this process can already reach. The gateway
-  // still owns every write (minting keys, redeeming codes, creating payments).
+  // Read straight from Postgres: the gateway endpoints run the same queries, so going through them cost a cross-region round trip.
+  // The gateway still owns every write.
   const [balance, packages, entitlements, payments, ledger, showcase, sampleModelId, pools, idrPerUsd] = await Promise.all([
     getOwnBalance().then((b) => b.credits).catch((err) => {
       console.warn('[BillingPage] Balance read failed:', err);

@@ -81,11 +81,8 @@ setStaggeredInterval(() => {
   });
 }, LOG_PURGE_INTERVAL_MS, JOB_OFFSET_MS.purge);
 
-// Observability alert job: monitor provider error rates every 5 minutes (§5.7).
-// The same tick recomputes the per-provider circuit aggregate (plan 1C), so a
-// transition missed by a crash or Redis eviction self-heals. Both functions share
-// one lease: they are one logical tick, and running either twice is harmless
-// (the alert cooldown is per-process, so one lease also avoids duplicate alerts).
+// Alert and circuit-aggregate tick, every 5 minutes (§5.7, plan 1C). One lease covers both, so a transition missed
+// by a crash or Redis eviction self-heals and alerts are not duplicated.
 const ALERT_CHECK_INTERVAL_MS = intervalFromEnv('ALERT_CHECK_INTERVAL_MS', 5 * 60_000);
 setStaggeredInterval(() => {
   void runLeased('provider-health-and-circuits', ALERT_CHECK_INTERVAL_MS, async () => {

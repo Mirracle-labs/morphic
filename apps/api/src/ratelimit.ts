@@ -119,10 +119,8 @@ export async function trackConcurrency(
   // Slot TTL is derived from the upstream total timeout (must outlive the request).
   const ttlSeconds = concurrencySlotTtlSeconds();
 
-  // RedisRateLimitStore: use the atomic Lua acquire to eliminate the TOCTOU race
-  // where two concurrent callers both read count < max and both get admitted.
-  // InMemoryRateLimitStore: the JS event loop is single-threaded so the two-step
-  // is effectively atomic in-process; no change needed there.
+  // Redis uses an atomic Lua acquire so two callers cannot both read count < max and be admitted.
+  // In-memory is single-threaded, so the two steps are already atomic.
   if ('acquireConcurrency' in rateLimitStore) {
     const { RedisRateLimitStore } = await import('./lib/infra/redis-store');
     if (rateLimitStore instanceof RedisRateLimitStore) {

@@ -1,7 +1,5 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 
-// ── Config ────────────────────────────────────────────
-
 function configuredPaymentMethod(name: string): string {
   return process.env[name]?.trim() ?? '';
 }
@@ -103,8 +101,6 @@ function md5(data: string): string {
   return createHash('md5').update(data).digest('hex');
 }
 
-// ── Create Transaction ────────────────────────────────
-
 export interface CreateTransactionParams {
   merchantOrderId: string;   // unique ID from our side
   paymentAmount: number;     // integer IDR, no decimals
@@ -188,8 +184,6 @@ export async function createTransaction(
   };
 }
 
-// ── Check Transaction Status ──────────────────────────
-
 export interface TransactionStatus {
   merchantOrderId: string;
   reference: string;
@@ -233,8 +227,6 @@ export async function checkTransactionStatus(
   }
   return data;
 }
-
-// ── Verify Inbound Callback Signature ────────────────
 
 export interface DuitkuCallbackPayload {
   merchantCode: string;

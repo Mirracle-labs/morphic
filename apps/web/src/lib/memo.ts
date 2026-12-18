@@ -1,9 +1,5 @@
-// Short-lived in-process cache for admin aggregates. Every open admin tab auto-refreshes, so
-// without this N tabs/admins = N copies of the same heavy queries. Concurrent callers for the
-// same key share one in-flight promise; results live `ttlMs`. Values are kept as-is (Dates stay
-// Dates), unlike unstable_cache which JSON-serializes.
-// ponytail: per server instance, so on serverless each warm instance has its own copy. Move to
-// Redis (already in the stack) if admin traffic ever spans many instances.
+// Short-lived in-process cache for admin aggregates: callers of one key share an in-flight promise and results live `ttlMs`
+// (Dates stay Dates, unlike unstable_cache). Per server instance; move to Redis if admin traffic spans many instances.
 
 const MAX_ENTRIES = 300;
 const store = new Map<string, { at: number; ttl: number; value: Promise<unknown> }>();

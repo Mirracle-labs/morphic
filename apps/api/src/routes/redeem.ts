@@ -14,7 +14,6 @@ redeem.use('*', denyKeyDerivedSession);
 // Cap redemption attempts to blunt code brute-forcing (audit H3).
 redeem.use('*', sessionRateLimit('redeem', 10));
 
-// ── POST /v1/redeem ───────────────────────────────────
 redeem.post('/', handleRedeem);
 
 export { redeem, RedeemError, isUniqueViolation };

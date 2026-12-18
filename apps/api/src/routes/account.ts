@@ -26,15 +26,12 @@ account.get('/usage', handleGetUsage);
 
 account.get('/transactions', handleGetTransactions);
 
-// ── GET /v1/account/entitlements ──────────────────────
 // Active, unexpired model entitlements for the authenticated user.
 account.get('/entitlements', handleGetEntitlements);
 
-// ── GET /v1/account/payments ──────────────────────────
 // Payment history for the authenticated user (never cross-user).
 account.get('/payments', handleGetPayments);
 
-// ── GET & POST /v1/account/export ─────────────────────
 // Personal-data export (UU PDP access right / FIX-P1-06):
 // - Blocked for API-key-derived sessions (`denyKeyDerivedSession`) so a leaked mp-* key cannot exfiltrate PII.
 // - Tracked in `dsar_requests` + audited in `admin_audit_log`, with bounded per-section row limits.

@@ -112,7 +112,6 @@ export function actualUsageCredits(
  */
 export const IDR_PER_USD = 18_100;
 
-// ── Tokenomics ────────────────────────────────────────
 // 1 credit = 1 base token (1x). A model's price is credits per 1M tokens, so its multiplier is
 // price / 1M: a 1M-token Claude reply at 520x burns 520M credits.
 

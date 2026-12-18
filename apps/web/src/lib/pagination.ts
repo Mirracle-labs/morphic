@@ -1,9 +1,6 @@
-// Keyset (Next/Prev) pagination for the lists that keep growing (logs, payments, ledger, audit) and
-// for the CSV exports. One indexed query per page and no count(*): fetch PAGE_SIZE + 1 rows, show
-// PAGE_SIZE, and the extra row only says whether an older page exists. Small lists that people search
-// or jump around in use numbered pages instead (page-numbers.ts).
-// Cursors carry created_at as Postgres text, so microseconds survive the round trip (a JS Date keeps
-// milliseconds only, which can skip or repeat rows created in the same millisecond).
+// Keyset (Next/Prev) pagination for growing lists and CSV exports: one indexed query fetching PAGE_SIZE + 1 rows, no count(*).
+// Small lists people search or jump around in use numbered pages (page-numbers.ts).
+// Cursors carry created_at as Postgres text: a JS Date keeps milliseconds only and could skip or repeat rows.
 import { asc, desc, sql, type SQL, type AnyColumn } from 'drizzle-orm';
 import { PAGE_SIZE } from './page-numbers.ts';
 

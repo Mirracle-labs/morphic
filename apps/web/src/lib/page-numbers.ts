@@ -1,7 +1,5 @@
-// Numbered pages for every history list: LIMIT PAGE_SIZE + 1 OFFSET (page - 1) * PAGE_SIZE, plus a
-// count that stops at COUNT_CAP so it never scans a whole log table. The extra row only says whether
-// a next page exists, which keeps Next working past the capped last page.
-// No drizzle or server imports here: client views (dashboard logs) use this module too.
+// Numbered pages for history lists: LIMIT PAGE_SIZE + 1 OFFSET (page - 1) * PAGE_SIZE, plus a count capped at COUNT_CAP.
+// The extra row says whether a next page exists. No drizzle or server imports: client views use this module too.
 
 /** Rows per page in every dashboard and admin list. */
 export const PAGE_SIZE = 5;
