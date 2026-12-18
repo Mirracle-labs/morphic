@@ -73,7 +73,7 @@ async function wipe(h: DbHandle): Promise<void> {
   const tables = extractExecuteRows<{ t: string }>(
     await h.db.execute(sql`select tablename as t from pg_tables where schemaname = 'public'`),
   );
-  await h.db.execute(sql.raw(`TRUNCATE ${tables.map((x) => `"public"../../../src/lib/db-sync"${x.t}"`).join(', ')} CASCADE`));
+  await h.db.execute(sql.raw(`TRUNCATE ${tables.map((x) => `"public"."${x.t}"`).join(', ')} CASCADE`));
 }
 
 interface Seeded {
@@ -127,7 +127,7 @@ const insertSessions = async (h: DbHandle, userId: string, count: number, userAg
 
 async function countRows(h: DbHandle, table: string): Promise<number> {
   const [row] = extractExecuteRows<{ n: number }>(
-    await h.db.execute(sql.raw(`select count(*)::int as n from "public"../../../src/lib/db-sync"${table}"`)),
+    await h.db.execute(sql.raw(`select count(*)::int as n from "public"."${table}"`)),
   );
   assert.ok(row, `count of ${table} returned no row`);
   return row.n;

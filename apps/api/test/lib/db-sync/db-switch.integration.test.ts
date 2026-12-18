@@ -58,7 +58,7 @@ async function wipe(h: DbHandle): Promise<void> {
   const tables = extractExecuteRows<{ t: string }>(
     await h.db.execute(sql`select tablename as t from pg_tables where schemaname = 'public'`),
   );
-  await h.db.execute(sql.raw(`TRUNCATE ${tables.map((x) => `"public"../../../src/lib/db-sync"${x.t}"`).join(', ')} CASCADE`));
+  await h.db.execute(sql.raw(`TRUNCATE ${tables.map((x) => `"public"."${x.t}"`).join(', ')} CASCADE`));
 }
 
 interface Seeded {
