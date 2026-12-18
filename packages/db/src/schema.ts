@@ -16,8 +16,6 @@ import { relations, sql } from 'drizzle-orm';
 const now = () => timestamp('created_at', { withTimezone: true }).notNull().defaultNow();
 const updatedAt = () => timestamp('updated_at', { withTimezone: true }).notNull().defaultNow();
 
-// ── Auth (Better Auth) ────────────────────────────────
-
 export const users = pgTable('users', {
   id: uuid('id').primaryKey().defaultRandom(),
   name: text('name').notNull(),
@@ -106,8 +104,6 @@ export const twoFactors = pgTable(
   (t) => [index('two_factor_user_idx').on(t.userId), index('two_factor_secret_idx').on(t.secret)],
 );
 
-// ── API Keys ──────────────────────────────────────────
-
 export const apiKeys = pgTable(
   'api_keys',
   {
@@ -126,8 +122,6 @@ export const apiKeys = pgTable(
   },
   (t) => [index('api_keys_user_idx').on(t.userId)],
 );
-
-// ── Providers / Models ────────────────────────────────
 
 export const providers = pgTable('providers', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -283,8 +277,6 @@ export const modelProviderPool = pgTable(
   ],
 );
 
-// ── Request Logs (Observability) ─────────────────────
-
 export const requestLogs = pgTable(
   'request_logs',
   {
@@ -318,8 +310,6 @@ export const requestLogs = pgTable(
     index('req_logs_api_key_idx').on(t.apiKeyId, t.createdAt),
   ],
 );
-
-// ── Billing: balances (cache) / ledger (truth) ────────
 
 export const balances = pgTable('balances', {
   userId: uuid('user_id')
@@ -399,8 +389,6 @@ export const reservations = pgTable(
   ],
 );
 
-// ── Packages / Entitlements ───────────────────────────
-
 export const packages = pgTable('packages', {
   id: uuid('id').primaryKey().defaultRandom(),
   name: text('name').notNull().unique(),
@@ -444,8 +432,6 @@ export const entitlements = pgTable(
   (t) => [index('entitlements_user_idx').on(t.userId), index('entitlements_status_idx').on(t.status)],
 );
 
-// ── Usage ─────────────────────────────────────────────
-
 export const usageRecords = pgTable(
   'usage_records',
   {
@@ -485,8 +471,6 @@ export const usageRecords = pgTable(
     index('usage_created_idx').on(t.createdAt),
   ],
 );
-
-// ── Payments ──────────────────────────────────────────
 
 export const payments = pgTable(
   'payments',
@@ -547,8 +531,6 @@ export const paymentEvents = pgTable('payment_events', {
   processedAt: now(),
 }, (t) => [uniqueIndex('payment_events_unique').on(t.provider, t.eventId)]);
 
-// ── Redeem codes ──────────────────────────────────────
-
 export const redeemCodes = pgTable('redeem_codes', {
   id: uuid('id').primaryKey().defaultRandom(),
   code: text('code').notNull().unique(),
@@ -601,8 +583,6 @@ export const giftCards = pgTable(
   (t) => [index('gift_cards_purchaser_idx').on(t.purchaserId)],
 );
 
-// ── Announcements (changelog shown in the dashboard notification drawer) ──
-
 export const announcements = pgTable(
   'announcements',
   {
@@ -615,8 +595,6 @@ export const announcements = pgTable(
   },
   (t) => [index('announcements_published_idx').on(t.publishedAt)],
 );
-
-// ── Admin audit ───────────────────────────────────────
 
 export const adminAuditLog = pgTable(
   'admin_audit_log',
@@ -632,8 +610,6 @@ export const adminAuditLog = pgTable(
   (t) => [index('audit_admin_idx').on(t.adminId), index('audit_created_idx').on(t.createdAt)],
 );
 
-// ── App settings (admin-editable runtime configuration) ──
-
 export const appSettings = pgTable('app_settings', {
   key: text('key').primaryKey(),
   value: jsonb('value').notNull(),
@@ -641,7 +617,6 @@ export const appSettings = pgTable('app_settings', {
   updatedBy: uuid('updated_by').references(() => users.id, { onDelete: 'set null' }),
 });
 
-// ── Background job leases (Pooling Phase 2A) ──────────
 /**
  * Time-based lease for the five background jobs. A node claims a lease with a
  * single statement that compares `last_run_at` against the DATABASE clock; the
@@ -655,8 +630,6 @@ export const jobLeases = pgTable('job_leases', {
   job: text('job').primaryKey(),
   lastRunAt: timestamp('last_run_at', { withTimezone: true }).notNull(),
 });
-
-// ── DSAR Personal-Data Export Requests (FIX-P1-06 / UU PDP) ─────────────────
 
 export const dsarRequests = pgTable(
   'dsar_requests',
@@ -678,8 +651,6 @@ export const dsarRequests = pgTable(
   },
   (t) => [index('dsar_requests_user_idx').on(t.userId, t.createdAt)],
 );
-
-// ── Abuse Cases Queue (FIX-P2-06 / T-B5-03 / DM-ENT-13 / AI-09 Zero-Prompt Auditing) ──
 
 export const abuseCases = pgTable(
   'abuse_cases',
@@ -715,8 +686,6 @@ export const abuseCases = pgTable(
     index('abuse_cases_fingerprint_idx').on(t.fingerprint),
   ],
 );
-
-// ── Relations ─────────────────────────────────────────
 
 export const usersRelations = relations(users, ({ many, one }) => ({
   sessions: many(sessions),

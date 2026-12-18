@@ -800,7 +800,7 @@ export async function processPaymentSuccess(
   outerTx?: Parameters<Parameters<typeof db.transaction>[0]>[0],
 ): Promise<{ success: boolean; credits: number; alreadyPaid?: boolean }> {
   const runner = async (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => {
-    // Step 1: Atomically lock payment row to 'paid' status if currently in open/rescueable state
+    // Atomically lock payment row to 'paid' status if currently in open/rescueable state
     const [locked] = await tx
       .update(s.payments)
       .set({ status: 'paid', paidAt: new Date() })
@@ -812,7 +812,6 @@ export async function processPaymentSuccess(
       )
       .returning();
 
-    // Step 2: Handle collision / non-locking case
     if (!locked) {
       const [existing] = await tx
         .select()
@@ -826,7 +825,7 @@ export async function processPaymentSuccess(
       return { success: false, credits: 0 };
     }
 
-    // Step 2b: Gift card purchase — mint a single-use credits code instead of crediting the buyer
+    // Gift card purchase — mint a single-use credits code instead of crediting the buyer
     const [gift] = await tx
       .select({ id: s.giftCards.id })
       .from(s.giftCards)
@@ -847,7 +846,6 @@ export async function processPaymentSuccess(
       return { success: true, credits: locked.credits };
     }
 
-    // Step 3: Verify package exists if payment is tied to a packageId
     if (locked.packageId) {
       const [pkg] = await tx
         .select()
@@ -859,7 +857,7 @@ export async function processPaymentSuccess(
         throw new Error(`Package ${locked.packageId} not found for payment ${locked.id}`);
       }
 
-      // Step 4: Deliver by package kind, using the locked.credits snapshot from purchase time
+      // Deliver by package kind, using the locked.credits snapshot from purchase time
       await grantPackage(tx, {
         userId: locked.userId,
         pkg,
@@ -868,7 +866,7 @@ export async function processPaymentSuccess(
         reference: `payment:${locked.id}`,
       });
     } else {
-      // Step 5: Grant standard credit balance directly using payment locked.credits snapshot
+      // Grant standard credit balance directly using payment locked.credits snapshot
       await grantCredits(
         {
           userId: locked.userId,

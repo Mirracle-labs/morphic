@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { checkEdgeRateLimit } from '@/lib/edge-rate-limit';
 
-// ── Suspicious Scanner & Stress-Test Tools User-Agents ──────
 const BLOCKED_TOOLS_REGEX =
   /\b(k6|wrk|autocannon|siege|hey|artillery|vegeta|sqlmap|nuclei|nikto|masscan|zgrab|nessus|openvas|gobuster|dirbuster|wfuzz)\b/i;
 

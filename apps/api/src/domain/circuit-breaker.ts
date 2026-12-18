@@ -177,7 +177,6 @@ export async function getCircuitState(
   }
 }
 
-// ── Open-result memo ──────────────────────────────────────────────────────────
 // Only `open: true` is ever cached: a stale `false` would keep sending requests
 // to a tripped circuit. Trial results and unknown reopen times are never cached.
 const openMemo = new Map<string, { until: number; result: CircuitCheck }>();
@@ -337,7 +336,6 @@ export async function releaseTrial(providerId: string, providerModelId: string):
   }
 }
 
-// ── Provider aggregate (dashboard compatibility) ──────────────────────────────
 // providers.circuit_breaker_state is a single jsonb column, but circuits are now
 // per (provider, provider model). Roll the circuits up to one value per provider.
 

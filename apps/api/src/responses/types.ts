@@ -1,6 +1,5 @@
 export type Json = Record<string, unknown>;
 
-/* ---------- Responses request ---------- */
 export type ContentPart =
   | { type: 'input_text' | 'output_text'; text: string }
   | { type: 'input_image'; image_url: string | { url: string } }
@@ -44,7 +43,6 @@ export interface ResponsesRequest {
   metadata?: Json | null;
 }
 
-/* ---------- Chat (internal) ---------- */
 export interface ChatToolCall { id: string; type: 'function'; function: { name: string; arguments: string } }
 export interface ChatMessage {
   role: 'system' | 'developer' | 'user' | 'assistant' | 'tool';
@@ -96,7 +94,6 @@ export interface ChatChunk {
   usage?: ChatUsage | null;
 }
 
-/* ---------- Responses output ---------- */
 export type ResponseStatus = 'in_progress' | 'completed' | 'incomplete' | 'failed';
 export type ItemStatus = 'in_progress' | 'completed';
 export interface MessageItem {

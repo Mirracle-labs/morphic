@@ -35,10 +35,7 @@ async function ensureTwoFactorRow(userId: string): Promise<void> {
 }
 
 const authSecret = process.env.BETTER_AUTH_SECRET;
-// `next build` evaluates this module to collect page data with NODE_ENV=production but
-// before runtime env is injected (Vercel injects it after the build). The build never
-// handles real sessions, so enforce the secret at RUNTIME only — throwing here would
-// fail the build even when the secret will be present when the app actually serves.
+// `next build` evaluates this with NODE_ENV=production before runtime env exists, so the secret is enforced at runtime only.
 const isBuildPhase = process.env.NEXT_PHASE === 'phase-production-build';
 const secretIsValid = Boolean(
   authSecret && authSecret !== 'change-me-32+chars-random-secret' && authSecret.length >= 32,

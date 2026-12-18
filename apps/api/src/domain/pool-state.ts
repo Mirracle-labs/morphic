@@ -215,8 +215,6 @@ export function resetPoolStateWarnLimiterForTests(): void {
   lastWarnAt.clear();
 }
 
-// ── Share cap buckets ─────────────────────────────────────────────────────────
-
 export function shareBucketStart(nowMs: number): number {
   return Math.floor(nowMs / SHARE_BUCKET_MS) * SHARE_BUCKET_MS;
 }
@@ -330,8 +328,6 @@ export async function recordPoolShareServe(input: {
     warnFailOpen('incrementMany', error);
   }
 }
-
-// ── Sticky routing ────────────────────────────────────────────────────────────
 
 function sha256Hex(value: string): string {
   return createHash('sha256').update(value).digest('hex');

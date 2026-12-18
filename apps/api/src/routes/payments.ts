@@ -30,27 +30,21 @@ payments.use('*', cookieOriginGuard);
 payments.use('*', sessionAuth);
 payments.use('*', denyKeyDerivedSession);
 
-// ── POST /v1/payments/create (Duitku) ─────────────────
 // Creates a Duitku checkout invoice for a given packageId (IDR currency).
 payments.post('/create', sessionRateLimit('payments-create', 5), handleCreatePayment);
 
-// ── GET /v1/payments/:id/receipt ──────────────────────
 // Returns a dynamically generated PDF receipt for a completed payment.
 payments.get('/:id/receipt', handleGetReceipt);
 
-// ── GET /v1/payments/:id ──────────────────────────────
 // Poll payment status.
 payments.get('/:id', handleGetPayment);
 
-// ── POST /v1/payments/paypal/create-order ─────────────
 // Creates a PayPal checkout order for a given packageId (USD currency).
 payments.post('/paypal/create-order', handlePaypalCreateOrder);
 
-// ── POST /v1/payments/paypal/capture ──────────────────
 // Captures an approved PayPal order and credits the user's balance.
 payments.post('/paypal/capture', sessionRateLimit('payments', 30), handlePaypalCapture);
 
-// ── GET /v1/payments/paypal/verify/:paymentId ─────────
 // Rescues orders where the user completed approval in the PayPal popup
 // but the browser was closed or network dropped before capture finished.
 payments.get('/paypal/verify/:paymentId', handlePaypalVerify);

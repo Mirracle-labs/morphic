@@ -324,7 +324,6 @@ export async function listApiKeys() {
   }
 }
 
-// ── Rate Limiting / Cooldown Helpers for Server Actions ─────
 const userActionCooldowns = new Map<string, number>();
 const failedRedeemAttempts = new Map<string, { count: number; lockUntil: number }>();
 

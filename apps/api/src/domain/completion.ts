@@ -481,10 +481,8 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
   if (!route) {
     // No reservation exists yet, so there is nothing to release.
     if (plan.unsupportedCapabilities.length > 0) {
-      // The model exists and has usable providers, but none of them can serve the
-      // tools this request uses. This is a client-request problem (400), not a provider
-      // configuration/availability problem. Images never end up here: a model that cannot
-      // read them is still served, with the images replaced by a note (domain/images.ts).
+      // No provider of this model can serve the tools this request uses: a client error (400), not an outage.
+      // Images never get here; they are replaced by a note (domain/images.ts).
       const capabilities = [...plan.unsupportedCapabilities];
       logRequest({
         requestId,
@@ -776,11 +774,8 @@ export async function startCompletion(input: StartCompletionInput): Promise<Comp
   const reservationRequestedMaxTokens = isPool
     ? rawRequestedMaxTokens
     : requestedOutputCap(initialBody);
-  // The reservation is a transaction of several round trips to the database, so it adds a few hundred
-  // milliseconds before anything is dispatched. For a user whose last reservation went through, the
-  // request is dispatched and streamed while it runs. If it is then refused, the upstream call is aborted
-  // and the request is not charged, so a user whose balance has just run out gets at most that short
-  // window of output for free. Pool requests never speculate: they always wait for the reservation.
+  // The reservation takes a few hundred ms, so a user whose last one succeeded is dispatched while it runs.
+  // If it is refused, the upstream call is aborted and nothing is charged. Pool requests always wait.
   const speculative = !isPool && recentlyReserved(userId);
   const speculate = new AbortController();
   const attemptSignal = speculative

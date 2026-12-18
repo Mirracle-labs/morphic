@@ -1,4 +1,3 @@
-// ── PayPal REST API Client ─────────────────────────────
 
 function getClientId(): string {
   const id = process.env.PAYPAL_CLIENT_ID;
@@ -69,8 +68,6 @@ function getBaseUrl(): string {
     : 'https://api-m.sandbox.paypal.com';
 }
 
-// ── OAuth Token Cache ─────────────────────────────────
-
 let cachedToken: string | null = null;
 let tokenExpiresAt = 0;
 
@@ -110,8 +107,6 @@ export async function getAccessToken(): Promise<string> {
   return cachedToken;
 }
 
-// ── Interfaces ────────────────────────────────────────
-
 export interface PayPalOrderResult {
   orderId: string;
   approveUrl: string;
@@ -139,8 +134,6 @@ export class PayPalApiError extends Error {
     this.details = details;
   }
 }
-
-// ── Status Interpreter ───────────────────────────────
 
 export const PAYPAL_CERT_HOST_RE = /^([a-z0-9-]+\.)*paypal\.com$/i;
 
@@ -314,8 +307,6 @@ function capturedAmountMatches(
   }
   return cents === expected.amountCents && o.currency === expected.currency;
 }
-
-// ── API Functions ─────────────────────────────────────
 
 /**
  * Create a PayPal checkout order.

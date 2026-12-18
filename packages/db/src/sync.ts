@@ -530,9 +530,7 @@ export function syncFallbackToPrimary(options: SyncOptions = {}): Promise<Databa
   return runFullSync('fallback_to_primary', options);
 }
 
-// ---------------------------------------------------------------------------
 // Targeted sync-on-write (payment / redeem)
-// ---------------------------------------------------------------------------
 
 export interface TargetedSyncInput {
   userId?: string;

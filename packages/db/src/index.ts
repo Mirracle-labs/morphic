@@ -27,10 +27,8 @@ if (typeof globalThis !== 'undefined') {
   neonConfig.webSocketConstructor = IPv4WebSocket;
 }
 
-// ---------------------------------------------------------------------------
 // Neon HTTP driver — stateless queries (select/insert/update/delete)
 // Neon Pool driver — interactive transactions (db.transaction / withTransaction)
-// ---------------------------------------------------------------------------
 
 // Tests create users, providers and models. Refuse a non-local DATABASE_URL under the node test
 // runner here, not only in apps/api's test-guard, which a test run outside `pnpm test` (IDE runner,
@@ -91,9 +89,7 @@ export function isFailoverEnabled(env: NodeJS.ProcessEnv = process.env): boolean
 
 neonConfig.fetchFunction = createNeonFetch();
 
-// ---------------------------------------------------------------------------
 // Error classification & Sticky Auto-Failover state (Neon -> Fallback PG)
-// ---------------------------------------------------------------------------
 
 export type DbTargetMode = 'primary' | 'fallback';
 
@@ -491,9 +487,7 @@ function getPoolDb(): NeonDatabase<typeof schema> {
   return _poolDb;
 }
 
-// ---------------------------------------------------------------------------
 // Drizzle query chain proxy for seamless Primary -> Fallback retry
-// ---------------------------------------------------------------------------
 
 type ReplayStep =
   | { kind: 'prop'; prop: PropertyKey }
@@ -608,9 +602,7 @@ function wrapFailoverChain<T extends object>(
   return proxy;
 }
 
-// ---------------------------------------------------------------------------
 // Interactive Transactions — Routed to Neon WebSocket Pool (or Fallback PG)
-// ---------------------------------------------------------------------------
 export async function withTransaction<T>(
   fn: (tx: any) => Promise<T>,
 ): Promise<T> {

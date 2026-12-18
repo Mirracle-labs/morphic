@@ -14,13 +14,8 @@ export default async function DashboardLayout({ children }: { children: React.Re
     return null;
   }
 
-  // This layout wraps every dashboard page, so the gateway call that used to sit here was
-  // paid on every single navigation. It read the same balances row this does.
-  // Balance and admin role are read in parallel; the role comes from the DB (users.role),
-  // never from the session cookie, and a failed read simply hides the admin link.
-  // Notifications load in the drawer itself, once per visit, instead of on every navigation.
-  // The navbar shows the wallet as money (as Overview and Billing do) plus tokens left on active
-  // token packs, which are entitlements and never touch the balances row.
+  // Wraps every dashboard page, so no gateway call here. Balance and role (from users.role, never the cookie) load in parallel;
+  // a failed read hides the admin link. The navbar shows the wallet plus tokens left on active token packs (entitlements, not on balances).
   const [wallet, packTokens, isAdmin, idrPerUsd] = await Promise.all([
     // cache()d per request: the dashboard home and billing pages read the same row.
     getOwnBalance().then((b) => b.credits).catch((err) => {

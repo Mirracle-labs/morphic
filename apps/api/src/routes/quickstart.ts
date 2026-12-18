@@ -233,13 +233,9 @@ ${modelsJson}
 
 quickstart.get('/opencode.ps1', handleOpencodePs1);
 
-// ── OpenCode well-known remote config ───────────────────────────────────────
-// `opencode auth login <gateway>` fetches <gateway>/.well-known/opencode once, runs `auth.command`
-// to read the user's key and stores it locally under `auth.env`. On EVERY start opencode fetches
-// this document again and merges `config`, so new Morphic models appear without editing any file.
-// Only routable (ready) models are listed. The key never reaches this endpoint: `{env:...}` is
-// resolved by opencode on the user's machine. Windows has no /dev/tty, so it logs in via the
-// /windows prefix, which serves a PowerShell prompt instead.
+// `opencode auth login <gateway>` fetches <gateway>/.well-known/opencode once; every start re-fetches it and merges `config`,
+// so new models appear without edits. Only ready models are listed and the key never reaches this endpoint.
+// Windows has no /dev/tty, so it logs in via the /windows prefix (a PowerShell prompt).
 
 const OPENCODE_ENV = 'MORPHIC_API_KEY';
 const KEY_PROMPT = 'Morphic API key (mp-...): ';

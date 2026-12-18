@@ -6,10 +6,8 @@ export const IDLE_TIMEOUT_MS = 15_000;
 export const RETRY_BUDGET_MS = 30_000;
 export const MAX_ATTEMPTS = 3;
 
-// Reused TLS sockets to Neon's HTTP endpoint. Node's default agent drops idle sockets after 5s,
-// so every page opened after a short pause paid a fresh TCP + TLS handshake per parallel query
-// (about 2.6s for six queries from Indonesia vs 0.3s warm). Reads only: a socket Neon closed
-// while this process was frozen fails the request after it was sent, and only a read may be resent.
+// Reused TLS sockets to Neon: Node's default agent drops idle sockets after 5s, costing a handshake per parallel query
+// (about 2.6s for six from Indonesia vs 0.3s warm). Reads only: a socket Neon closed while frozen fails after sending, and only a read may be resent.
 const readAgent = new https.Agent({ keepAlive: true, maxSockets: 32, timeout: 120_000 });
 
 // Node leaves `req.reusedSocket` false when a queued request is handed a freed keep-alive socket,

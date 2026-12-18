@@ -11,8 +11,6 @@ const L = s.requestLogs;
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 
-// ── Margin ───────────────────────────────────────────
-
 /** All paid top-ups: Rupiah received (USD converted) and credits sold. */
 export async function loadSales() {
   const idrPerUsd = await getIdrPerUsd();
@@ -60,8 +58,6 @@ export async function loadMarginUsage(since: Date | null) {
     .leftJoin(s.providers, eq(s.providers.id, s.models.providerId))
     .groupBy(model, s.models.providerModelId, provider);
 }
-
-// ── Alerts ───────────────────────────────────────────
 
 export const ALERTS = {
   /** Key traffic in the last hour vs its hourly average over the 7 days before. */
