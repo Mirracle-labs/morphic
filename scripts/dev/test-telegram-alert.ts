@@ -1,4 +1,4 @@
-import { sendOpsAlert } from '../apps/api/src/lib/alert';
+import { sendOpsAlert } from '../../apps/api/src/lib/alert';
 
 async function main() {
   const token = process.env.ALERT_TELEGRAM_BOT_TOKEN;

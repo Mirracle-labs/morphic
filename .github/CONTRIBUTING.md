@@ -9,7 +9,7 @@ By participating, you agree to uphold the [Code of Conduct](./CODE_OF_CONDUCT.md
 ## License
 
 By contributing, you agree that your contributions will be licensed under the
-[Apache License 2.0](./LICENSE).
+[Apache License 2.0](../LICENSE).
 
 ## How to Contribute
 
@@ -45,6 +45,9 @@ building large features.
    ```bash
    pnpm typecheck
    pnpm lint
+   pnpm check:docs
+   pnpm test        # web and API suites; the API suite needs a disposable test database (.env.test)
+   pnpm --filter @morphic/shared test
    pnpm build
    pnpm db:e2e      # gateway + billing end-to-end (requires api running)
    ```
@@ -54,6 +57,8 @@ building large features.
 
 - **Monorepo layout**: UI in `apps/web`, gateway in `apps/api`, schema and
   billing domain in `packages/db`, shared pure logic in `packages/shared`.
+- **Tests**: put a test in the `test/` directory of the package it covers,
+  mirroring the path under `src/` and named `<module>.test.ts`. Use `node:test`.
 - **Billing rules** (do not break these):
   - `credit_ledger` is the source of truth; `balances` is a cache updated in
     the same transaction. Never write to `balances` outside a ledger-writing

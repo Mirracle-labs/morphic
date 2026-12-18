@@ -3,14 +3,14 @@ import { existsSync, watch } from 'node:fs';
 import { dirname, extname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const apiRoot = resolve(root, 'apps/api');
 const output = resolve(apiRoot, 'context-duitku-payment.md');
 const envFiles = [
   '.env.example',
-  '.env.development.example',
+  'deploy/env/.env.development.example',
   '.env.test.example',
-  '.env.production.example',
+  'deploy/env/.env.production.example',
 ];
 
 const entryFiles = [
@@ -27,11 +27,11 @@ const entryFiles = [
   'src/openapi/routes/webhooks.ts',
   'src/openapi/schemas/payments.ts',
   'src/openapi/schemas/webhooks.ts',
-  'src/routes/payments.test.ts',
-  'src/openapi/phase5-payments.test.ts',
-  'src/openapi/phase7-quickstart-webhooks.test.ts',
-  'src/routes/body-limit-and-failover.test.ts',
-  'src/routes/gateway.test.ts',
+  'test/routes/payments.test.ts',
+  'test/openapi/phase5-payments.test.ts',
+  'test/openapi/phase7-quickstart-webhooks.test.ts',
+  'test/routes/body-limit-and-failover.test.ts',
+  'test/routes/gateway.test.ts',
 ];
 
 const sourceExtensions = ['.ts', '.tsx', '.js', '.jsx'];
@@ -105,7 +105,7 @@ async function generate() {
     '# Duitku payment context for `apps/api`',
     '',
     '> Complete source bundle for handing the Duitku payment implementation to another AI.',
-    '> Generated from the current working tree by `scripts/generate-duitku-context.mjs`.',
+    '> Generated from the current working tree by `scripts/dev/generate-duitku-context.mjs`.',
     '> Environment examples and all relative TypeScript/JavaScript dependencies of the payment entry files are included in full.',
     '> Production and production-mode test runs fail startup with variable-specific errors when required Duitku configuration is missing or invalid; PayPal-only deployments remain valid when both Duitku credentials are unset.',
     '> `POST /v1/payments/create` has a per-user-and-IP limiter of 5 requests per minute, followed by the existing 5 recent payment-attempts-per-hour business rule.',
