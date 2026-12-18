@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { Suspense } from 'react';
 import { requireAdmin } from '@/lib/actions';
 import { getServerTranslation } from '@/lib/i18n/server';
-import { fetchAllProviderCatalogs } from '@/lib/admin-actions';
+import { fetchAllProviderCatalogs } from '@/lib/admin-actions/providers';
 import { formatCredits, formatTokenEstimate } from '@/lib/utils';
 import { getIdrPerUsd, rupiah } from '@/lib/money';
 import { costIdr, findPrice, margin, rupiahPerCredit } from '@/lib/margin';

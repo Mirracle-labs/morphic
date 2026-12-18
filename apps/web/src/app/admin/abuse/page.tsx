@@ -3,11 +3,7 @@ import { desc, eq, sql } from 'drizzle-orm';
 import { db, schema as s } from '@morphic/db';
 import { requireAdmin } from '@/lib/actions';
 import { hasAdminPermission } from '@morphic/shared/admin-rbac';
-import {
-  createAbuseCase,
-  syncAbuseCasesFromSignals,
-  updateAbuseCaseStatus,
-} from '@/lib/admin-actions';
+import { createAbuseCase, syncAbuseCasesFromSignals, updateAbuseCaseStatus } from '@/lib/admin-actions/abuse';
 import { getServerTranslation } from '@/lib/i18n/server';
 import { timeAgo } from '@/lib/utils';
 import { memo } from '@/lib/memo';
@@ -16,8 +12,8 @@ import { loadPage, readPage } from '@/lib/page-numbers';
 import { cappedCount } from '@/lib/capped-count';
 import { Pager } from '@/components/Pager';
 import { ShieldAlert, RefreshCw, Plus } from 'lucide-react';
-import { UserCell } from '../user-cell';
-import { ActionForm } from '../action-form';
+import { UserCell } from '../_components/user-cell';
+import { ActionForm } from '../_components/action-form';
 
 export const dynamic = 'force-dynamic';
 

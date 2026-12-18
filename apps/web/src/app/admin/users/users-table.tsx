@@ -1,12 +1,7 @@
 'use client';
 
 import { useState, useTransition } from 'react';
-import {
-  toggleUserSuspension,
-  adjustUserCredits,
-  deleteUserByAdmin,
-  updateUserRole,
-} from '@/lib/admin-actions';
+import { toggleUserSuspension, adjustUserCredits, deleteUserByAdmin, updateUserRole } from '@/lib/admin-actions/users';
 import {
   hasAdminPermission,
   isAdminRole,
@@ -15,7 +10,7 @@ import {
 import { formatCredits } from '@/lib/utils';
 import { useTranslation } from '@/lib/i18n';
 import { Trash2, AlertTriangle, Loader2, Check } from 'lucide-react';
-import { ActionForm } from '../action-form';
+import { ActionForm } from '../_components/action-form';
 
 export interface UserItem {
   id: string;

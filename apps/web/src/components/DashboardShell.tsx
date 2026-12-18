@@ -103,10 +103,8 @@ export function DashboardShell({ session, balance, idrPerUsd, packTokens = 0, is
 
   const focusRing = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950';
 
-  // Native <details> gives the collapsible groups without extra state.
-  // Links use the default prefetch: on these dynamic pages that fetches only the loading.tsx shell.
-  // prefetch={true} rendered every linked page in full, running all of its queries, whenever the
-  // sidebar was on screen.
+  // Native <details> gives collapsible groups. Default prefetch only loads the loading.tsx shell;
+  // prefetch={true} rendered every linked page in full.
   const renderNavLink = (item: typeof overviewItem) => {
     const Icon = item.icon;
     const active = isActive(item.href);

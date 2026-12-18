@@ -1,7 +1,7 @@
 'use client';
 
 import { useRef, useState, useTransition } from 'react';
-import { savePackage, deletePackage } from '@/lib/admin-actions';
+import { savePackage, deletePackage } from '@/lib/admin-actions/packages';
 import { useTranslation } from '@/lib/i18n';
 import { formatCredits } from '@/lib/utils';
 import { AlertTriangle, Check, Edit3, Loader2, Plus, Trash2, X } from 'lucide-react';

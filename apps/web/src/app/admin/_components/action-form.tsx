@@ -13,7 +13,7 @@ import {
 } from '@/lib/admin-action-result';
 import { publishAdminToast } from '@/lib/admin-toast';
 import { useTranslation } from '@/lib/i18n';
-import { ToastBanner } from './models/models-forms';
+import { ToastBanner } from '../models/models-forms';
 
 export interface ActionFormConfirmConfig {
   title: string;

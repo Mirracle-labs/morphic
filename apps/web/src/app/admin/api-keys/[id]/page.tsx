@@ -11,7 +11,7 @@ import { memo } from '@/lib/memo';
 import { LIVE_TTL_MS } from '@/lib/refresh';
 import { PAGE_SIZE } from '@/lib/pagination';
 import { ArrowLeft } from 'lucide-react';
-import { UserCell } from '../../user-cell';
+import { UserCell } from '../../_components/user-cell';
 import { PERIODS, parsePeriod, keyStatus } from '../period';
 
 export const dynamic = 'force-dynamic';

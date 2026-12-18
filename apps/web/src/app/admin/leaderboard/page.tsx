@@ -4,7 +4,7 @@ import { db, schema as s } from '@morphic/db';
 import { requireAdmin } from '@/lib/actions';
 import { getServerTranslation } from '@/lib/i18n/server';
 import { formatCredits, formatTokenEstimate } from '@/lib/utils';
-import { UserCell } from '../user-cell';
+import { UserCell } from '../_components/user-cell';
 import { getIdrPerUsd, rupiah } from '@/lib/money';
 import { memo } from '@/lib/memo';
 import { SLOW_TTL_MS } from '@/lib/refresh';

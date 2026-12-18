@@ -4,12 +4,8 @@ import { useEffect, useRef, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { REFRESH_IDLE_STOP_MS, REFRESH_MS, shouldAutoRefresh } from '@/lib/refresh';
 
-// Re-runs the server component's queries on an interval, politely:
-// - only while the tab is visible and the browser is online
-// - never while the previous refresh is still rendering (no pile-up on a slow DB)
-// - coming back to the tab refreshes once, and only if the data is older than the interval
-// - small jitter so many open tabs don't hit the server in lockstep
-// - pauses after 30 minutes without input (see REFRESH_IDLE_STOP_MS) and resumes on the next one
+// Polite interval refresh: only a visible, online tab; never overlapping a render; jittered; once on tab return if stale;
+// paused after 30 minutes without input (REFRESH_IDLE_STOP_MS).
 export function AutoRefresh({ intervalMs = REFRESH_MS }: { intervalMs?: number }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();

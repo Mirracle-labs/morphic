@@ -5,7 +5,8 @@ import { sql, gte } from 'drizzle-orm';
 import { Server } from 'lucide-react';
 import { memo } from '@/lib/memo';
 import { LIVE_TTL_MS } from '@/lib/refresh';
-import { ProvidersClient, type ProviderRow, type ProviderStat } from './providers-client';
+import { ProvidersClient } from './providers-client';
+import type { ProviderRow, ProviderStat } from './provider-types';
 import { maskProviderKey, providerKeyId, resolveProviderCredentials } from '@morphic/shared/provider-crypto';
 
 /** Masked stored keys, so the admin can tell them apart and remove one. Full keys never leave the server. */

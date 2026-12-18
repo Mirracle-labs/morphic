@@ -3,11 +3,8 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import still from '@/data/hero-contours.json';
 
-// Morphic = shapes that morph. The hero background is a topographic contour field
-// of slowly drifting noise; the lines bend and brighten around the pointer.
-// The server renders the field's first frame as SVG, so the stage is never empty. Once the page
-// is idle, one WebGL2 fragment shader picks up from that same frame; it pauses offscreen.
-// Its drift is slow, so it runs under reduced motion too.
+// Topographic contour field that bends around the pointer. The server renders the first frame as SVG; once idle,
+// a WebGL2 shader continues from it and pauses offscreen. The drift is slow, so it runs under reduced motion too.
 
 const VERT = `#version 300 es
 in vec2 p;
