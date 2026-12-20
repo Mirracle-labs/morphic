@@ -4,23 +4,43 @@
 // clash with balances.credits.
 import { and, desc, eq, gt, isNotNull, lt, lte, ne, sql } from 'drizzle-orm';
 import { db, schema as s } from '@morphic/db';
+import { PAYPAL_FEE_FIXED_CENTS, PAYPAL_KEEP_PERCENT } from '@morphic/shared/credits';
 import { getIdrPerUsd } from './money.ts';
+import { parsePaypalFeeSince } from './margin.ts';
 import { SLOW_TTL_MS } from './refresh.ts';
 
 const L = s.requestLogs;
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 
-/** All paid top-ups: Rupiah received (USD converted) and credits sold. */
+/**
+ * `app_settings` key holding the ISO time from which PayPal orders carry the +5% + $0.35 fee
+ * pass-through (`payments.amount_cents` is fee-inclusive from then on). Set once at deploy; when it
+ * is missing, nothing is adjusted and PayPal revenue includes the pass-through.
+ */
+export const PAYPAL_FEE_SINCE_KEY = 'paypal_fee_passthrough_since';
+
+/** All paid top-ups: Rupiah received (USD converted, PayPal fee pass-through excluded) and credits sold. */
 export async function loadSales() {
   const idrPerUsd = await getIdrPerUsd();
+  const [feeRow] = await db
+    .select({ value: s.appSettings.value })
+    .from(s.appSettings)
+    .where(eq(s.appSettings.key, PAYPAL_FEE_SINCE_KEY))
+    .limit(1);
+  const feeSince = parsePaypalFeeSince(feeRow?.value);
+  const P = s.payments;
+  // Inverse of addPaypalFeeCents in SQL: floor(total * 95 / 100) - 35, never below 0.
+  const usdCents = feeSince
+    ? sql`case when ${P.provider} = 'paypal' and ${P.createdAt} >= ${feeSince.toISOString()}::timestamptz then greatest(floor(${P.amountCents}::numeric * ${PAYPAL_KEEP_PERCENT} / 100) - ${PAYPAL_FEE_FIXED_CENTS}, 0) else ${P.amountCents}::numeric end`
+    : sql`${P.amountCents}::numeric`;
   const [row] = await db
     .select({
-      idr: sql<number>`coalesce(sum(case when ${s.payments.currency} = 'USD' then ${s.payments.amountCents}::numeric / 100 * ${idrPerUsd} else ${s.payments.amountCents} end), 0)::float8`,
-      credits: sql<number>`coalesce(sum(${s.payments.credits}), 0)::float8`,
+      idr: sql<number>`coalesce(sum(case when ${P.currency} = 'USD' then ${usdCents} / 100 * ${idrPerUsd} else ${P.amountCents} end), 0)::float8`,
+      credits: sql<number>`coalesce(sum(${P.credits}), 0)::float8`,
     })
-    .from(s.payments)
-    .where(eq(s.payments.status, 'paid'));
+    .from(P)
+    .where(eq(P.status, 'paid'));
   return row!;
 }
 

@@ -5,6 +5,13 @@ export function rupiahPerCredit(paidIdr: number, creditsSold: number): number | 
   return creditsSold > 0 ? paidIdr / creditsSold : null;
 }
 
+/** `app_settings.paypal_fee_passthrough_since` (jsonb ISO string) as a Date; null when absent or invalid. */
+export function parsePaypalFeeSince(value: unknown): Date | null {
+  if (typeof value !== 'string' || value.trim() === '') return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
 /** Provider price for the model id we send upstream; exact match first, then case-insensitive. */
 export function findPrice(catalog: CatalogModel[] | undefined, providerModelId: string): CatalogModel | null {
   if (!catalog) return null;

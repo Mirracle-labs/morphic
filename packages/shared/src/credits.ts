@@ -187,10 +187,20 @@ export function packageBaseUsdCents(
   return currency === 'USD' ? priceCents : Math.round((priceCents / idrPerUsd) * 100);
 }
 
+/** Share of a fee-inclusive PayPal total that is the pre-fee price, as an integer percent (95). */
+export const PAYPAL_KEEP_PERCENT = Math.round((1 - PAYPAL_FEE_RATE) * 100);
+
 /** Apply PayPal fee pass-through (+5% + $0.35), rounded up using exact integer math. */
 export function addPaypalFeeCents(baseUsdCents: number): number {
-  const keepPercent = Math.round((1 - PAYPAL_FEE_RATE) * 100);
-  return Math.ceil(((baseUsdCents + PAYPAL_FEE_FIXED_CENTS) * 100) / keepPercent);
+  return Math.ceil(((baseUsdCents + PAYPAL_FEE_FIXED_CENTS) * 100) / PAYPAL_KEEP_PERCENT);
+}
+
+/**
+ * Inverse of `addPaypalFeeCents`: the pre-fee USD cents inside a fee-inclusive PayPal total.
+ * Exact for every total `addPaypalFeeCents` can return, so revenue reports can drop the pass-through.
+ */
+export function removePaypalFeeCents(feeInclusiveCents: number): number {
+  return Math.max(0, Math.floor((feeInclusiveCents * PAYPAL_KEEP_PERCENT) / 100) - PAYPAL_FEE_FIXED_CENTS);
 }
 
 /** True when a package's fee-inclusive PayPal checkout price meets the $5.00 minimum. */

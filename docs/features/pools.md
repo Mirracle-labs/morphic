@@ -50,6 +50,7 @@ A request whose `model` is an active pool slug (and not a model public id) is ro
 - **Capability detection:** `apps/api/src/domain/provider-capabilities.ts#detectOpenAiCapabilities` and `apps/api/src/domain/provider-capabilities.ts#detectAnthropicCapabilities` decide when `vision`/`tools` filter/label pool candidates.
 - **Output cap rule:** `apps/api/src/domain/request-guards.ts#setOutputCap` is called for pool attempts; `apps/api/src/domain/router/upstream.ts#OpenAiCompatibleAdapter` still applies the per-entry `maxOutputTokens` clamp.
 - **Context estimate source:** `apps/api/src/handlers/v1.ts` computes prompt tokens from the OpenAI body; `apps/api/src/routes/anthropic.ts` computes it from the translated request (`translateAnthropicRequest` + `buildPromptText` + `estimatePromptTokensForReservation`).
+- **Credit scale and PayPal helpers:** pool and model prices are stored in credits per 1M tokens. `packages/shared/src/credits.ts` defines the rebased scale (`IDR_PER_1M_BASE_TOKENS`, `BALANCE_CREDITS_PER_IDR`, `IDR_PER_USD`, `UNLIMITED_MAX_OUTPUT_MULTIPLIER`), the sub-1x `sellCreditsPer1m` floor, and PayPal fee/minimum helpers (`addPaypalFeeCents`, `isPaypalEligiblePackage`, `packagePriceUsdCents`). Pool tests do not cover these constants.
 
 ## Check
 

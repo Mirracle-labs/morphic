@@ -34,6 +34,7 @@ An admin with `catalog:write` previews impact and deletes a model or upstream pr
 - **Package granting:** `packages/db/src/billing.ts#grantPackage` throws on `unlimited` packages without a model, so open payments and active packages must be blocked or deactivated.
 - **Redeem flow:** `apps/api/src/handlers/redeem.ts#handleRedeem` redeems package codes regardless of `packages.status`, so non-gift codes referencing any package of the model must also be disabled.
 - **Package deletion conventions:** `apps/web/src/lib/admin-actions/packages.ts#deletePackage` shares the same bilingual blocker-list formatting style.
+- **Package admin actions:** `apps/web/src/lib/admin-actions/packages.ts#savePackage` rejects an unlimited-pass package when `multiplier(m.out) > UNLIMITED_MAX_OUTPUT_MULTIPLIER` (`packages/shared/src/credits.ts#UNLIMITED_MAX_OUTPUT_MULTIPLIER`); `fmtMultiplier` only formats the error text so sub-1x models do not display as `0x`. This guard is separate from `deletePackage` and does not change deletion blockers.
 
 ## Check
 

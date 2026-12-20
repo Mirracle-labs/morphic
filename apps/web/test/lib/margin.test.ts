@@ -1,12 +1,19 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { rupiahPerCredit, findPrice, costIdr, margin } from '../../src/lib/margin.ts';
+import { rupiahPerCredit, parsePaypalFeeSince, findPrice, costIdr, margin } from '../../src/lib/margin.ts';
 
 const r2 = (n: number | null) => (n === null ? null : Math.round(n * 100) / 100);
 
 test('rupiah per credit', () => {
   assert.equal(rupiahPerCredit(100_000, 50_000), 2);
   assert.equal(rupiahPerCredit(0, 0), null);
+});
+
+test('paypal fee cutoff setting parses an ISO string and rejects anything else', () => {
+  assert.equal(parsePaypalFeeSince('2026-12-20T10:00:00.000Z')?.toISOString(), '2026-12-20T10:00:00.000Z');
+  for (const bad of [undefined, null, '', '   ', 'not a date', 1766000000000, {}, true]) {
+    assert.equal(parsePaypalFeeSince(bad), null);
+  }
 });
 
 test('price lookup by provider model id', () => {

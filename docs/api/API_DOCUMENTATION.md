@@ -52,7 +52,7 @@ All API errors follow a consistent JSON structure.
 
 ### HTTP Status Codes
 * **200/201**: Success
-* **400**: Bad Request (e.g., Invalid JSON, missing parameters, unsupported capability, or the prompt is too long for every member of a pool)
+* **400**: Bad Request (e.g., Invalid JSON, missing parameters, unsupported capability, the prompt is too long for every member of a pool, or a PayPal checkout below the $5.00 minimum with code `paypal_below_minimum`)
 * **401**: Unauthorized (Missing, expired, or invalid credentials)
 * **402**: Payment Required (Insufficient credits)
 * **429**: Too Many Requests (Rate limit or concurrency limit exceeded)
@@ -187,8 +187,8 @@ Lists the currently available models, and provides basic information about each 
       "replacement_model_alias": null,
       "type": "model",
       "pricing": {
-        "input_credits_per_1m": 1000000,
-        "output_credits_per_1m": 1000000
+        "input_credits_per_1m": 520000,
+        "output_credits_per_1m": 1040000
       }
     },
     {
@@ -203,15 +203,15 @@ Lists the currently available models, and provides basic information about each 
       "replacement_model_alias": null,
       "type": "pool",
       "pricing": {
-        "input_credits_per_1m": 1000000,
-        "output_credits_per_1m": 2000000
+        "input_credits_per_1m": 520000,
+        "output_credits_per_1m": 1040000
       }
     }
   ]
 }
 ```
 
-`pricing` is the sell price in credits per 1M tokens. Model entries have `type: "model"`; routable active pools have `type: "pool"`, pool pricing and the smallest eligible member context length.
+`pricing` is the sell price in credits per 1M tokens; at the base rate, 1x is Rp 4,000 per 1M tokens. Package prices are not derived from that rate: Rupiah and USD packages use the admin-set `price_cents` and `currency` stored on the package; for IDR-priced packages, USD PayPal checkout converts the stored Rupiah price at the active IDR/USD rate, then applies the PayPal fee pass-through and minimum (USD-priced packages use the stored USD price plus the fee). The base-rate constants are used for display/list-price calculations, low-balance thresholds, and catalog tooling; a Rp 1 balance top-up grants 244 credits only when the package's `credit_allowance` is configured that way. Model entries have `type: "model"`; routable active pools have `type: "pool"`, pool pricing and the smallest eligible member context length.
 
 ### Retrieve Model
 Retrieves a model instance, providing basic information about the model or a routable pool slug.
@@ -313,6 +313,10 @@ Permanently deletes an API key.
 
 These endpoints require **Session Authentication**.
 
+### PayPal checkout pricing
+
+PayPal checkout converts the package price to USD at the active IDR/USD rate (fallback 19,100), then passes through PayPal's fee (+5% + $0.35, rounded up in integer cents) and enforces a $5.00 minimum total. Packages whose fee-inclusive total is below $5.00 are QRIS-only in the dashboard, and `POST /v1/payments/paypal/create-order` returns HTTP 400 with code `paypal_below_minimum`. Resumed open PayPal invoices keep their stored fee-inclusive amount instead of applying the fee a second time.
+
 ### Get Balance
 Retrieve the current credit balance of the user.
 
@@ -323,7 +327,7 @@ Retrieve the current credit balance of the user.
 **Response**
 ```json
 {
-  "credits": 150000,
+  "credits": 4880000,
   "updated_at": "2026-09-10T05:00:00.000Z"
 }
 ```
@@ -356,7 +360,7 @@ Retrieve paginated inference usage records (requests, latency, tokens consumed).
       "prompt_tokens": 12,
       "completion_tokens": 105,
       "total_tokens": 117,
-      "credits_consumed": 2220,
+      "credits_consumed": 117,
       "latency_ms": 1400,
       "status": "success",
       "streamed": true,
@@ -389,7 +393,7 @@ Retrieve paginated ledger history (purchases, top-ups, settlements).
     {
       "id": "txn-999",
       "entry_type": "settlement",
-      "amount": -2220,
+      "amount": -117,
       "source_type": "balance",
       "reference": "req-12345",
       "created_at": "2026-09-10T06:00:05.000Z"

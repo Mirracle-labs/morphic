@@ -13,6 +13,7 @@ import {
   packagePriceIdr,
   packageBaseUsdCents,
   addPaypalFeeCents,
+  removePaypalFeeCents,
   isPaypalEligiblePackage,
   packagePriceUsdCents,
   BALANCE_CREDITS_PER_IDR,
@@ -135,6 +136,16 @@ test('price helpers use the supplied IDR/USD rate, PayPal fee pass-through, and 
   assert.equal(isPaypalEligiblePackage(83_800, 'IDR', 19_100), false);
   assert.equal(isPaypalEligiblePackage(87_900, 'IDR', 19_100), true);
   assert.equal(isPaypalEligiblePackage(0, 'IDR', 19_100), false);
+});
+
+test('removePaypalFeeCents exactly inverts addPaypalFeeCents so reports can drop the pass-through', () => {
+  assert.equal(removePaypalFeeCents(1_090), 1_000);
+  assert.equal(removePaypalFeeCents(564), 500);
+  assert.equal(removePaypalFeeCents(0), 0);
+  assert.equal(removePaypalFeeCents(10), 0, 'never negative below the fixed fee');
+  for (let base = 0; base <= 200_000; base++) {
+    assert.equal(removePaypalFeeCents(addPaypalFeeCents(base)), base, `round trip failed at ${base}`);
+  }
 });
 
 test('unlimited passes meter input-equivalent tokens', () => {
