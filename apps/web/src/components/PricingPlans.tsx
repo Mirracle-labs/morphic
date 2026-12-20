@@ -15,6 +15,7 @@ import {
   type MotionValue,
 } from 'framer-motion';
 import { ArrowUpRight, Check } from 'lucide-react';
+import { isPaypalEligiblePackage } from '@morphic/shared/credits';
 import { useTranslation } from '@/lib/i18n';
 import {
   fmtDuration,
@@ -254,12 +255,16 @@ const KIND_LABELS: Record<PackageKind, string> = {
 function toPlan(pkg: BillingPackage, en: boolean, idrPerUsd: number, ctaLabel: string): Plan {
   const isPass = pkg.kind === 'unlimited';
   const name = isPass ? (pkg.modelDisplayName ?? pkg.name) : pkg.name;
+  const paypalEligible = isPaypalEligiblePackage(pkg.priceCents, pkg.currency, idrPerUsd);
+  const useUsd = en && paypalEligible;
+  const qrisOnly = en && !paypalEligible;
+  const passSpan = isPass ? `/ ${fmtDuration(pkg.durationHours ?? 24, en)}` : '';
   return {
     id: pkg.id,
     kindLabel: KIND_LABELS[pkg.kind],
     name,
-    price: priceParts(pkg, en, idrPerUsd),
-    priceSuffix: isPass ? `/ ${fmtDuration(pkg.durationHours ?? 24, en)}` : '',
+    price: priceParts(pkg, useUsd, idrPerUsd),
+    priceSuffix: qrisOnly ? (passSpan ? `${passSpan} · QRIS only` : 'QRIS only') : passSpan,
     ...packageHeadline(pkg, en, idrPerUsd),
     desc: packageSummary(pkg, en, idrPerUsd),
     features: packageFeatures(pkg, en, GATEWAY_LIMITS),

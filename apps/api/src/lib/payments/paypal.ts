@@ -1,4 +1,6 @@
 
+import { PAYPAL_MIN_USD_CENTS } from '@morphic/shared/credits';
+
 function getClientId(): string {
   const id = process.env.PAYPAL_CLIENT_ID;
   if (!id) throw new Error('PAYPAL_CLIENT_ID is not set');
@@ -322,6 +324,11 @@ export async function createOrder(params: {
 }): Promise<PayPalOrderResult> {
   if (!PAYPAL_AMOUNT_RE.test(params.amount)) {
     throw new Error(`Unexpected PayPal amount format: ${JSON.stringify(params.amount)}`);
+  }
+  if (paypalAmountToCents(params.amount) < PAYPAL_MIN_USD_CENTS) {
+    throw new Error(
+      `PayPal amount ${params.amount} is below the $${(PAYPAL_MIN_USD_CENTS / 100).toFixed(2)} minimum`,
+    );
   }
 
   const token = await getAccessToken();

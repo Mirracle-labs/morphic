@@ -11,9 +11,15 @@ import {
   multiplier,
   passPricing,
   packagePriceIdr,
+  packageBaseUsdCents,
+  addPaypalFeeCents,
+  isPaypalEligiblePackage,
   packagePriceUsdCents,
   BALANCE_CREDITS_PER_IDR,
   IDR_PER_1M_BASE_TOKENS,
+  IDR_PER_USD,
+  PAYPAL_MIN_USD_CENTS,
+  UNLIMITED_MAX_OUTPUT_MULTIPLIER,
 } from '../src/credits.ts';
 
 test('api key generation and hashing', () => {
@@ -76,29 +82,59 @@ test('sendEmail without RESEND_API_KEY logs in dev and throws in production', as
   }
 });
 
-test('tokenomics: 1x = Rp 400/1M, markup 30%, floor 1x', () => {
-  // 10M tokens at 1x cost exactly the Rp 4.000 token pack.
-  assert.equal((10 * IDR_PER_1M_BASE_TOKENS), 4_000);
-  // Claude Sonnet output $10/1M at Rp 18.100/USD = Rp 181.000 = 452.5x at cost, 588.25x sold.
-  assert.equal(multiplier(costCreditsPer1m(10)), 452.5);
-  assert.equal(multiplier(sellCreditsPer1m(costCreditsPer1m(10))), 588.25);
-  // Free upstream still bills 1x.
-  assert.equal(sellCreditsPer1m(costCreditsPer1m(0)), 1_000_000);
-  // 1,000 output tokens on that model burn 588,250 credits.
-  assert.equal(tokensToCredits(1_000, sellCreditsPer1m(costCreditsPer1m(10))), 588_250);
-  // Balance is dearer than packs: Rp 4.000 of balance buys 8M, not 10M.
-  assert.equal(4_000 * BALANCE_CREDITS_PER_IDR, 8_000_000);
+test('tokenomics: 1x = Rp 4.000/1M, markup 30%, sub-1x allowed with >= 1 floor', () => {
+  assert.equal(IDR_PER_USD, 19_100);
+  assert.equal(UNLIMITED_MAX_OUTPUT_MULTIPLIER, 8);
+  assert.equal(PAYPAL_MIN_USD_CENTS, 500);
+  // 10M tokens at 1x cost exactly Rp 40.000.
+  assert.equal(10 * IDR_PER_1M_BASE_TOKENS, 40_000);
+  // Claude Sonnet output $10/1M at Rp 19.100/USD = Rp 191.000 = 47.75x at cost, 62.075x sold.
+  assert.equal(multiplier(costCreditsPer1m(10)), 47.75);
+  assert.equal(multiplier(sellCreditsPer1m(costCreditsPer1m(10))), 62.075);
+  // Free upstream stays >= 1 credit/1M (never 0 / Infinity), while budget models can sit below 1x.
+  assert.equal(sellCreditsPer1m(costCreditsPer1m(0)), 1);
+  assert.equal(sellCreditsPer1m(150_000), 195_000);
+  assert.equal(multiplier(sellCreditsPer1m(150_000)), 0.195);
+  // $0.01/1M ultra-budget model (e.g. Gonka) stays above the 0.01x (10,000) UI threshold.
+  assert.equal(costCreditsPer1m(0.01, 19_100), 47_750);
+  assert.equal(sellCreditsPer1m(47_750), 62_075);
+  assert.equal(multiplier(62_075), 0.062075);
+  // Non-finite or negative inputs throw RangeError instead of propagating NaN/Infinity.
+  for (const bad of [NaN, Infinity, -Infinity, -1]) {
+    assert.throws(() => sellCreditsPer1m(bad), RangeError);
+    assert.throws(() => costCreditsPer1m(bad), RangeError);
+  }
+  for (const badFx of [0, -1, NaN, Infinity, -Infinity]) {
+    assert.throws(() => costCreditsPer1m(1, badFx), RangeError);
+  }
+  // 1,000 output tokens on that $10/1M model burn 62,075 credits.
+  assert.equal(tokensToCredits(1_000, sellCreditsPer1m(costCreditsPer1m(10))), 62_075);
+  // Balance is slightly dearer than packs: Rp 4.000 of balance buys 976k, not 1M.
+  assert.equal(4_000 * BALANCE_CREDITS_PER_IDR, 976_000);
 });
 
-test('price helpers use the supplied IDR/USD rate and keep the constant as default', () => {
-  // 18,899 IDR/USD: $10/1M input becomes 472.475x cost credits, and $10 becomes Rp 188,990.
-  assert.equal(multiplier(costCreditsPer1m(10, 18_899)), 472.475);
+test('price helpers use the supplied IDR/USD rate, PayPal fee pass-through, and $5.00 floor', () => {
+  // 18,899 IDR/USD: $10/1M input becomes 47.2475x cost credits, and $10 becomes Rp 188,990.
+  assert.equal(multiplier(costCreditsPer1m(10, 18_899)), 47.2475);
   assert.equal(packagePriceIdr(1_000, 'USD', 18_899), 188_990);
-  assert.equal(packagePriceUsdCents(188_990, 'IDR', 18_899), 1_000);
-  // Omitting the rate keeps the fallback default (18,100).
-  assert.equal(multiplier(costCreditsPer1m(10)), 452.5);
-  assert.equal(packagePriceIdr(1_000, 'USD'), 181_000);
-  assert.equal(packagePriceUsdCents(181_000, 'IDR'), 1_000);
+  assert.equal(packageBaseUsdCents(188_990, 'IDR', 18_899), 1_000);
+  assert.equal(addPaypalFeeCents(1_000), 1_090);
+  assert.equal(addPaypalFeeCents(500), 564);
+  assert.equal(packagePriceUsdCents(188_990, 'IDR', 18_899), 1_090);
+  // Omitting the rate keeps the fallback default (19,100).
+  assert.equal(multiplier(costCreditsPer1m(10)), 47.75);
+  assert.equal(packagePriceIdr(1_000, 'USD'), 191_000);
+  assert.equal(packageBaseUsdCents(191_000, 'IDR'), 1_000);
+  assert.equal(packagePriceUsdCents(191_000, 'IDR'), 1_090);
+  // USD packages also get fee pass-through and the $5.00 checkout floor.
+  assert.equal(packagePriceUsdCents(500, 'USD'), 564);
+  assert.equal(packagePriceUsdCents(100, 'USD'), 500);
+  // Eligibility uses the fee-inclusive PayPal checkout price >= $5.00 (Saldo 22M Rp87.900 -> $5.22 is eligible).
+  assert.equal(isPaypalEligiblePackage(439, 'USD'), false);
+  assert.equal(isPaypalEligiblePackage(440, 'USD'), true);
+  assert.equal(isPaypalEligiblePackage(83_800, 'IDR', 19_100), false);
+  assert.equal(isPaypalEligiblePackage(87_900, 'IDR', 19_100), true);
+  assert.equal(isPaypalEligiblePackage(0, 'IDR', 19_100), false);
 });
 
 test('unlimited passes meter input-equivalent tokens', () => {

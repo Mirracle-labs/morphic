@@ -76,7 +76,7 @@ export const CreatePaymentResponseSchema = z
     }),
     amountIDR: z.number().int().openapi({
       description: 'Total payable amount in IDR (Rupiah)',
-      example: 150000,
+      example: 100000,
     }),
     expiresAt: z.string().datetime().openapi({
       description: 'ISO-8601 timestamp when QR invoice expires',
@@ -127,7 +127,7 @@ export const PaymentDetailsResponseSchema = z
     }),
     amountCents: z.number().int().openapi({
       description: 'Amount in minor currency units',
-      example: 150000,
+      example: 100000,
     }),
     currency: z.string().openapi({
       description: 'Currency code (IDR, USD)',
@@ -135,7 +135,7 @@ export const PaymentDetailsResponseSchema = z
     }),
     credits: z.number().int().openapi({
       description: 'Credits granted upon completion',
-      example: 1000000,
+      example: 24_400_000,
     }),
     paidAt: z.string().datetime().nullable().openapi({
       description: 'ISO-8601 timestamp when payment was confirmed, or null',
@@ -214,7 +214,7 @@ export const PaypalCaptureResponseSchema = z
     }),
     credits: z.number().int().optional().openapi({
       description: 'Number of credits granted',
-      example: 1000000,
+      example: 24_400_000,
     }),
     alreadyPaid: z.boolean().optional().openapi({
       description: 'Whether payment was already fulfilled by an earlier or parallel event',
@@ -246,7 +246,7 @@ export const PaypalVerifyResponseSchema = z
     }),
     credits: z.number().int().optional().openapi({
       description: 'Credits granted if status is paid',
-      example: 1000000,
+      example: 24_400_000,
     }),
     recovered: z.boolean().optional().openapi({
       description: 'Whether row was rescued from expired or failed state',

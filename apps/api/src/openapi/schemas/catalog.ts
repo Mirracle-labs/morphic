@@ -51,11 +51,11 @@ export const CatalogModelItemSchema = z
     }),
     inputCreditsPer1m: z.number().int().openapi({
       description: 'Billing cost in atomic credits per 1,000,000 prompt tokens',
-      example: 3000,
+      example: 520_000,
     }),
     outputCreditsPer1m: z.number().int().openapi({
       description: 'Billing cost in atomic credits per 1,000,000 completion tokens',
-      example: 15000,
+      example: 1_040_000,
     }),
     circuitBreakerState: CircuitBreakerStateSchema.nullable().openapi({
       description: 'Real-time upstream health status',
@@ -89,15 +89,16 @@ export const CatalogPackageItemSchema = z
     }),
     name: z.string().openapi({
       description: 'Commercial title of package',
-      example: 'Pro Tier Top-Up (1,000,000 Credits)',
+      example: 'Token Pack 5M',
     }),
     description: z.string().nullable().openapi({
       description: 'Package description and inclusions',
-      example: '1M credits with IDR QRIS instant top-up',
+      example: '5,000,000 tokens for any model with IDR QRIS instant top-up',
     }),
     creditAllowance: z.number().int().openapi({
-      description: 'Credits granted to the wallet balance upon purchase',
-      example: 1000000,
+      description:
+        'Package allowance: wallet credits for a balance top-up, tokens for a token pack, or daily fair-use tokens for an unlimited pass',
+      example: 5000000,
     }),
     modelId: z.string().uuid().nullable().openapi({
       description: 'Linked model ID if restricted to a specific model entitlement, or null',
@@ -105,11 +106,11 @@ export const CatalogPackageItemSchema = z
     }),
     durationHours: z.number().int().nullable().openapi({
       description: 'Entitlement validity hours if time-limited, or null for non-expiring balance',
-      example: null,
+      example: 888,
     }),
     priceCents: z.number().int().nullable().openapi({
       description: 'Price in currency minor units (e.g. cents/rupiah)',
-      example: 15000000,
+      example: 20000,
     }),
     currency: z.string().openapi({
       description: 'Three-letter currency code (e.g. IDR, USD)',

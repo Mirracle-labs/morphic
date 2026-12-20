@@ -246,12 +246,15 @@ test('PayPal /paypal/create-order converts an IDR package at the 18,899 app_sett
       f.mock.restore();
     }
 
-    const expectedUsdCents = Math.round((181_000 / 18_899) * 100);
-    assert.equal(expectedUsdCents, 958);
+    const baseUsdCents = Math.round((181_000 / 18_899) * 100);
+    assert.equal(baseUsdCents, 958);
+    // PayPal fee pass-through (+5% + $0.35), rounded up: ceil((958 + 35) * 100 / 95) = 1046.
+    const expectedUsdCents = Math.ceil(((baseUsdCents + 35) * 100) / 95);
+    assert.equal(expectedUsdCents, 1046);
     assert.equal(res.status, 200);
     const amount = orderRequests[0]?.purchase_units?.[0]?.amount;
     assert.equal(amount?.currency_code, 'USD');
-    assert.equal(amount?.value, '9.58');
+    assert.equal(amount?.value, '10.46');
     const [payment] = await db
       .select({ currency: s.payments.currency, amountCents: s.payments.amountCents })
       .from(s.payments)
@@ -264,6 +267,47 @@ test('PayPal /paypal/create-order converts an IDR package at the 18,899 app_sett
     else process.env.PAYPAL_CLIENT_ID = savedEnv.clientId;
     if (savedEnv.clientSecret === undefined) delete process.env.PAYPAL_CLIENT_SECRET;
     else process.env.PAYPAL_CLIENT_SECRET = savedEnv.clientSecret;
+  });
+});
+
+test('PayPal /paypal/create-order rejects packages below the $5.00 minimum', { timeout: 30000 }, async () => {
+  const runId = Date.now();
+  await withIdrPerUsd(19_100, async () => {
+    const [user] = await db
+      .insert(s.users)
+      .values({ name: 'Tester Below Min', email: `tester-paypal-min-${runId}@test.dev` })
+      .returning();
+    const token = `test_paypal_min_session_${runId}`;
+    await db.insert(s.sessions).values({
+      userId: user.id,
+      token,
+      expiresAt: new Date(Date.now() + 3600_000),
+    });
+    const [pkgCheap] = await db
+      .insert(s.packages)
+      .values({
+        name: `Cheap IDR Package ${runId}`,
+        priceCents: 40_000, // ~ $2.09 base (< $5.00)
+        currency: 'IDR',
+        creditAllowance: 10_000_000,
+        status: 'active',
+      })
+      .returning();
+
+    const res = await app.request('/v1/payments/paypal/create-order', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ packageId: pkgCheap.id }),
+    });
+    assert.equal(res.status, 400);
+    const body = (await res.json()) as { error?: { code?: string } };
+    assert.equal(body.error?.code, 'paypal_below_minimum');
+
+    const rows = await db.select({ id: s.payments.id }).from(s.payments).where(eq(s.payments.userId, user.id));
+    assert.equal(rows.length, 0);
   });
 });
 

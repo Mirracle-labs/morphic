@@ -6,8 +6,8 @@ import { processPaymentSuccess } from '@morphic/db/billing';
 import { rateLimitStore } from '../ratelimit';
 import { scheduleTargetedSync } from './db-sync/db-sync-queue';
 
-/** Default 10,000,000 credits = Rp 5.000 (at BALANCE_CREDITS_PER_IDR = 2,000), ~25% of the minimum Rp 20.000 top-up pack. */
-export const DEFAULT_LOW_BALANCE_CREDITS = 10_000_000;
+/** Default low-balance threshold: Rp 5.000 at BALANCE_CREDITS_PER_IDR, ~25% of the minimum Rp 20.000 top-up pack. */
+export const DEFAULT_LOW_BALANCE_CREDITS = 5_000 * BALANCE_CREDITS_PER_IDR;
 const lowBalanceThreshold = () => Number(process.env.LOW_BALANCE_CREDITS ?? DEFAULT_LOW_BALANCE_CREDITS);
 const formatBalanceIdr = (credits: number) =>
   `Rp ${Math.floor(Math.max(0, credits) / BALANCE_CREDITS_PER_IDR).toLocaleString('id-ID')}`;

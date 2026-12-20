@@ -6,6 +6,8 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Loader2, CheckCircle2, XCircle, RotateCw, X, Copy, Check } from 'lucide-react';
 import { GIFT_CARD_DESIGNS, type GiftCardDesign } from '@morphic/shared/types';
+import { isPaypalEligiblePackage } from '@morphic/shared/credits';
+import { fmtPrice } from '@/lib/billing-format';
 import { useTranslation } from '@/lib/i18n';
 import { useCurrency } from '@/lib/currency';
 import { CurrencyToggle } from '@/components/CurrencyToggle';
@@ -140,6 +142,13 @@ export function RedeemView({
     void couponPages.load(() => getCouponsPageAction({ page: 1, type, state }));
   };
   const giftPkg = displayedGiftPackages.find((p) => p.id === activeGiftPkgId);
+  const giftPackagePrice = (p: GiftPackage) => {
+    const isUsdPkg = p.currency === 'USD';
+    return fmtPrice(p, isUsdPkg && isPaypalEligiblePackage(p.priceCents, p.currency, idrPerUsd), idrPerUsd);
+  };
+  const giftPkgQrisOnly = Boolean(
+    giftPkg && giftPkg.currency === 'USD' && !isPaypalEligiblePackage(giftPkg.priceCents, giftPkg.currency, idrPerUsd),
+  );
 
   const openGift = () => {
     setGiftPaid(false);
@@ -563,8 +572,11 @@ export function RedeemView({
                           onChange={() => setGiftPkgId(p.id)}
                           className="sr-only"
                         />
-                        <div className="text-sm font-semibold text-neutral-950 tabular-nums">{formatPrice(p.priceCents, p.currency)}</div>
-                        <div className="text-xs text-neutral-600 tabular-nums">{formatTokenEstimate(p.creditAllowance)} {en ? 'credits' : 'kredit'}</div>
+                        <div className="text-sm font-semibold text-neutral-950 tabular-nums">{giftPackagePrice(p)}</div>
+                        <div className="text-xs text-neutral-600 tabular-nums">
+                          {formatTokenEstimate(p.creditAllowance)} {en ? 'credits' : 'kredit'}
+                          {p.currency === 'USD' && !isPaypalEligiblePackage(p.priceCents, p.currency, idrPerUsd) ? ' · QRIS only' : ''}
+                        </div>
                       </label>
                     ))}
                   </div>
@@ -597,7 +609,7 @@ export function RedeemView({
               <div className="w-full max-w-sm">
                 <GiftCardArt
                   design={giftDesign}
-                  amount={giftPkg ? formatPrice(giftPkg.priceCents, giftPkg.currency) : undefined}
+                  amount={giftPkg ? giftPackagePrice(giftPkg) : undefined}
                   large
                 />
                 {giftPkg && (
@@ -611,7 +623,7 @@ export function RedeemView({
 
           <button type="submit" disabled={!giftPkg} className={`${btnPrimary} mt-7 w-full md:w-[calc(54.5%-0.75rem)] h-12 disabled:opacity-50 disabled:cursor-not-allowed`}>
             {giftPkg
-              ? `${en ? 'Continue to Pay' : 'Lanjut Bayar'} ${formatPrice(giftPkg.priceCents, giftPkg.currency)}`
+              ? `${en ? 'Continue to Pay' : 'Lanjut Bayar'} ${giftPackagePrice(giftPkg)}${giftPkgQrisOnly ? ' (QRIS)' : ''}`
               : en ? 'Continue to Pay' : 'Lanjut Bayar'}
           </button>
         </form>
@@ -620,6 +632,7 @@ export function RedeemView({
       {checkout && (
         <CheckoutModal
           pkg={checkout.pkg}
+          provider={checkout.pkg.currency === 'USD' ? 'paypal' : 'duitku'}
           giftCard={checkout.gift}
           idrPerUsd={idrPerUsd}
           onClose={() => {

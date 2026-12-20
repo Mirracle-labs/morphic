@@ -258,7 +258,7 @@ export const paypalCreateOrderRoute = createRoute({
       },
     },
     400: {
-      description: 'Bad request (missing packageId or invalid gift card)',
+      description: 'Bad request (missing packageId, invalid gift card, or package below the $5.00 PayPal minimum)',
       content: {
         'application/json': {
           schema: ErrorResponseSchema,

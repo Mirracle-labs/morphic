@@ -7,7 +7,7 @@ import { useTranslation } from '@/lib/i18n';
 import Link from 'next/link';
 import { cn } from '@/lib/utils';
 import { Download, Loader2, FileText } from 'lucide-react';
-import { TOKEN_PACK_HOURS, multiplier, packagePriceIdr, packagePriceUsdCents } from '@morphic/shared/credits';
+import { TOKEN_PACK_HOURS, isPaypalEligiblePackage, multiplier, packagePriceIdr, packagePriceUsdCents } from '@morphic/shared/credits';
 import { fmtBalance, fmtCompact, fmtDuration, fmtListPrice, fmtMultiplier, fmtPrice, fmtTokens, type BillingPackage, type PackageKind } from '@/lib/billing-format';
 import { ModelProviderLogo } from '@/components/ProviderLogos';
 import { TierCards, type PoolCard } from '@/components/TierCards';
@@ -176,11 +176,25 @@ export function BillingView({
   const tokenPacks = pkgs.filter((p) => p.kind === 'tokens').sort(byPrice);
   const passes = pkgs.filter((p) => p.kind === 'unlimited').sort(byPrice);
   const tokenPack = tokenPacks[0];
-  /** Price per 1M tokens in the display currency, so the pack discount is true for the price on screen. */
-  const unitPrice = (p: BillingPackage) => {
+  const validShowcase = showcase.filter(
+    (m) =>
+      Number.isFinite(m.out) &&
+      m.out > 0 &&
+      (tokenPack == null ||
+        (Number.isFinite(tokenPack.creditAllowance) &&
+          tokenPack.creditAllowance > 0 &&
+          Number.isFinite(tokenPack.creditAllowance / multiplier(m.out)))),
+  );
+  const canUsePaypal = (p: BillingPackage) => isPaypalEligiblePackage(p.priceCents, p.currency, idrPerUsd);
+  const displayPrice = (p: BillingPackage) => fmtPrice(p, usd && canUsePaypal(p), idrPerUsd);
+  const displayListPrice = (p: BillingPackage) => fmtListPrice(p, usd && canUsePaypal(p), idrPerUsd);
+  /** Price per 1M tokens in a shared currency so pack savings stay apples-to-apples. */
+  const unitPrice = (p: BillingPackage, useUsd: boolean) => {
     const m = p.creditAllowance / 1_000_000;
     const cents = p.priceCents ?? 0;
-    return m ? (usd ? packagePriceUsdCents(cents, p.currency, idrPerUsd) : packagePriceIdr(cents, p.currency, idrPerUsd)) / m : Infinity;
+    if (!Number.isFinite(m) || m <= 0 || !Number.isFinite(cents) || cents <= 0) return Infinity;
+    const total = useUsd ? packagePriceUsdCents(cents, p.currency, idrPerUsd) : packagePriceIdr(cents, p.currency, idrPerUsd);
+    return Number.isFinite(total) ? total / m : Infinity;
   };
 
   const fmtWhen = (d: string | Date) =>
@@ -244,21 +258,27 @@ export function BillingView({
             </div>
             {balancePkgs.length > 0 && (
               <div className="flex flex-wrap gap-2">
-                {balancePkgs.map((p) => (
-                  <button
-                    key={p.id}
-                    id={`buy-pkg-${p.id}`}
-                    type="button"
-                    aria-label={en ? `Top up ${fmtPrice(p, usd, idrPerUsd)}` : `Isi saldo ${fmtPrice(p, usd, idrPerUsd)}`}
-                    onClick={() => buy(p)}
-                    className="inline-flex min-h-8 items-center rounded-full bg-white/10 px-3.5 text-[13px] font-semibold tabular-nums text-white transition-colors hover:bg-white hover:text-neutral-950 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-neutral-950"
-                  >
-                    <span suppressHydrationWarning>
-                      + {fmtListPrice(p, usd, idrPerUsd) && <s className="mr-1 font-normal text-neutral-400">{fmtListPrice(p, usd, idrPerUsd)}</s>}
-                      {fmtPrice(p, usd, idrPerUsd)}
-                    </span>
-                  </button>
-                ))}
+                {balancePkgs.map((p) => {
+                  const qrisOnly = usd && !canUsePaypal(p);
+                  const priceLabel = displayPrice(p);
+                  const strikeLabel = displayListPrice(p);
+                  return (
+                    <button
+                      key={p.id}
+                      id={`buy-pkg-${p.id}`}
+                      type="button"
+                      aria-label={en ? `Top up ${priceLabel}${qrisOnly ? ' (QRIS only)' : ''}` : `Isi saldo ${priceLabel}`}
+                      onClick={() => buy(p)}
+                      className="inline-flex min-h-8 items-center rounded-full bg-white/10 px-3.5 text-[13px] font-semibold tabular-nums text-white transition-colors hover:bg-white hover:text-neutral-950 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-neutral-950"
+                    >
+                      <span suppressHydrationWarning>
+                        + {strikeLabel && <s className="mr-1 font-normal text-neutral-400">{strikeLabel}</s>}
+                        {priceLabel}
+                        {qrisOnly && <span className="ml-1.5 text-[10px] font-medium uppercase tracking-wide text-neutral-300">QRIS</span>}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             )}
           </section>
@@ -284,7 +304,16 @@ export function BillingView({
               </h2>
               <div className="grid gap-3 sm:grid-cols-3">
                 {tokenPacks.map((p) => {
-                  const save = Math.round((1 - unitPrice(p) / unitPrice(tokenPacks[0]!)) * 100);
+                  const basePack = tokenPacks[0]!;
+                  const compareUsd = usd && canUsePaypal(p) && canUsePaypal(basePack);
+                  const baseUnit = unitPrice(basePack, compareUsd);
+                  const thisUnit = unitPrice(p, compareUsd);
+                  const save =
+                    Number.isFinite(baseUnit) && baseUnit > 0 && Number.isFinite(thisUnit)
+                      ? Math.round((1 - thisUnit / baseUnit) * 100)
+                      : 0;
+                  const qrisOnly = usd && !canUsePaypal(p);
+                  const strikeLabel = displayListPrice(p);
                   return (
                     <article key={p.id} className="flex flex-col rounded-2xl border border-neutral-200 bg-white p-5 transition-colors hover:border-neutral-400">
                       <div className="flex items-start justify-between gap-2">
@@ -302,11 +331,12 @@ export function BillingView({
                       </div>
                       <p suppressHydrationWarning className="mt-1 text-xs text-neutral-600">
                         {fmtDuration(p.durationHours ?? TOKEN_PACK_HOURS, en)}
+                        {qrisOnly ? ' · QRIS only' : ''}
                       </p>
                       <div className="mt-6 flex items-center justify-between gap-3">
                         <span suppressHydrationWarning className="flex items-baseline gap-2 tabular-nums">
-                          {fmtListPrice(p, usd, idrPerUsd) && <s className="text-sm text-neutral-500">{fmtListPrice(p, usd, idrPerUsd)}</s>}
-                          <span className="font-heading text-lg font-bold text-neutral-950">{fmtPrice(p, usd, idrPerUsd)}</span>
+                          {strikeLabel && <s className="text-sm text-neutral-500">{strikeLabel}</s>}
+                          <span className="font-heading text-lg font-bold text-neutral-950">{displayPrice(p)}</span>
                         </span>
                         <button
                           id={`buy-pkg-${p.id}`}
@@ -331,30 +361,35 @@ export function BillingView({
                 Unlimited
               </h2>
               <div className="grid gap-3 lg:grid-cols-2">
-                {passes.map((p) => (
-                  <article key={p.id} className="flex items-center gap-4 rounded-2xl border border-neutral-200 bg-white p-4 sm:p-5 transition-colors hover:border-neutral-400">
-                    <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-neutral-100">
-                      <ModelProviderLogo provider={p.modelPublicId ?? ''} className="h-7 w-7" />
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <h3 className="truncate font-semibold text-neutral-950">{p.modelDisplayName ?? p.name}</h3>
-                      <p suppressHydrationWarning className="text-xs text-neutral-600 tabular-nums">
-                        {fmtDuration(p.durationHours ?? 24, en)} · {fmtCompact(p.creditAllowance, en)} {en ? 'tokens/day' : 'token/hari'}
-                      </p>
-                    </div>
-                    <span suppressHydrationWarning className="hidden font-heading text-lg font-bold tabular-nums text-neutral-950 sm:block">{fmtPrice(p, usd, idrPerUsd)}</span>
-                    <button
-                      id={`buy-pkg-${p.id}`}
-                      type="button"
-                      aria-label={en ? `Buy ${p.name}` : `Beli ${p.name}`}
-                      onClick={() => buy(p)}
-                      className={cn('inline-flex min-h-8 shrink-0 items-center rounded-full bg-neutral-950 px-3.5 text-[13px] font-semibold text-white transition-colors hover:bg-neutral-800 cursor-pointer', focusRing)}
-                    >
-                      <span suppressHydrationWarning className="sm:hidden">{fmtPrice(p, usd, idrPerUsd)}</span>
-                      <span suppressHydrationWarning className="hidden sm:inline">{en ? 'Buy' : 'Beli'}</span>
-                    </button>
-                  </article>
-                ))}
+                {passes.map((p) => {
+                  const qrisOnly = usd && !canUsePaypal(p);
+                  const priceLabel = displayPrice(p);
+                  return (
+                    <article key={p.id} className="flex items-center gap-4 rounded-2xl border border-neutral-200 bg-white p-4 sm:p-5 transition-colors hover:border-neutral-400">
+                      <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-neutral-100">
+                        <ModelProviderLogo provider={p.modelPublicId ?? ''} className="h-7 w-7" />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <h3 className="truncate font-semibold text-neutral-950">{p.modelDisplayName ?? p.name}</h3>
+                        <p suppressHydrationWarning className="text-xs text-neutral-600 tabular-nums">
+                          {fmtDuration(p.durationHours ?? 24, en)} · {fmtCompact(p.creditAllowance, en)} {en ? 'tokens/day' : 'token/hari'}
+                          {qrisOnly ? ' · QRIS only' : ''}
+                        </p>
+                      </div>
+                      <span suppressHydrationWarning className="hidden font-heading text-lg font-bold tabular-nums text-neutral-950 sm:block">{priceLabel}</span>
+                      <button
+                        id={`buy-pkg-${p.id}`}
+                        type="button"
+                        aria-label={en ? `Buy ${p.name}` : `Beli ${p.name}`}
+                        onClick={() => buy(p)}
+                        className={cn('inline-flex min-h-8 shrink-0 items-center rounded-full bg-neutral-950 px-3.5 text-[13px] font-semibold text-white transition-colors hover:bg-neutral-800 cursor-pointer', focusRing)}
+                      >
+                        <span suppressHydrationWarning className="sm:hidden">{priceLabel}</span>
+                        <span suppressHydrationWarning className="hidden sm:inline">{en ? 'Buy' : 'Beli'}</span>
+                      </button>
+                    </article>
+                  );
+                })}
               </div>
             </section>
           )}
@@ -399,7 +434,7 @@ export function BillingView({
             </section>
           )}
 
-          {tokenPack && showcase.length > 0 && (
+          {tokenPack && validShowcase.length > 0 && (
             <section aria-labelledby="reach-title" className="space-y-3">
               <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
                 <div>
@@ -417,7 +452,7 @@ export function BillingView({
                 </Link>
               </div>
               <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-neutral-200 bg-neutral-200 lg:grid-cols-4">
-                {showcase.map((m) => (
+                {validShowcase.map((m) => (
                   <div key={m.id} className="min-w-0 bg-white p-4">
                     <dt className="flex min-w-0 items-center gap-2 text-sm font-medium text-neutral-800" title={m.name}>
                       <ModelProviderLogo provider={m.id} className="h-5 w-5 shrink-0" />

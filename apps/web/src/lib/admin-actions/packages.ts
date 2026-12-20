@@ -6,6 +6,7 @@ import { db, schema as s } from '@morphic/db';
 import { parsePackageForm } from '@/lib/package-form';
 import { getServerTranslation } from '@/lib/i18n/server';
 import { multiplier, UNLIMITED_MAX_OUTPUT_MULTIPLIER } from '@morphic/shared/credits';
+import { fmtMultiplier } from '@/lib/billing-format';
 import { audit, requireAdminPerm } from './shared';
 
 type PackageResult = { ok: boolean; message: string };
@@ -26,7 +27,7 @@ export async function savePackage(formData: FormData): Promise<PackageResult> {
       .limit(1);
     if (!m) return { ok: false, message: en ? 'Model not found.' : 'Model tidak ditemukan.' };
     if (multiplier(m.out) > UNLIMITED_MAX_OUTPUT_MULTIPLIER) {
-      const x = `${multiplier(m.out).toFixed(0)}x`;
+      const x = fmtMultiplier(m.out, en);
       return {
         ok: false,
         message: en

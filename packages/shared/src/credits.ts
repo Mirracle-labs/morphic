@@ -110,22 +110,28 @@ export function actualUsageCredits(
  * Callers should pass the loaded rate explicitly; this constant keeps legacy callers and missing-row
  * paths at the last reviewed default.
  */
-export const IDR_PER_USD = 18_100;
+export const IDR_PER_USD = 19_100;
 
 // 1 credit = 1 base token (1x). A model's price is credits per 1M tokens, so its multiplier is
 // price / 1M: a 1M-token Claude reply at 520x burns 520M credits.
 
-/** Token-pack rate that defines 1x: 10M tokens = Rp 4.000. */
-export const IDR_PER_1M_BASE_TOKENS = 400;
-/** Pay-as-you-go balance top-up: Rp 1 buys this many credits (Rp 500/1M, dearer than packs). */
-export const BALANCE_CREDITS_PER_IDR = 2_000;
+/** Token-pack rate that defines 1x: 1M base tokens = Rp 4.000 (10M = Rp 40.000). */
+export const IDR_PER_1M_BASE_TOKENS = 4_000;
+/** Pay-as-you-go balance top-up: Rp 1 buys this many credits (~Rp 4.098/1M, slightly dearer than packs). */
+export const BALANCE_CREDITS_PER_IDR = 244;
 
 /** Sell price over upstream cost. */
 export const PRICE_MARKUP = 1.3;
 /** Token packs expire this long after purchase unless the package sets its own duration. */
 export const TOKEN_PACK_HOURS = 24 * 30;
 /** Unlimited passes only for models whose output multiplier stays at or under this. */
-export const UNLIMITED_MAX_OUTPUT_MULTIPLIER = 80;
+export const UNLIMITED_MAX_OUTPUT_MULTIPLIER = 8;
+/** Minimum total PayPal checkout price (cents) allowed ($5.00). */
+export const PAYPAL_MIN_USD_CENTS = 500;
+/** PayPal percentage fee passed through to buyers (5%). */
+export const PAYPAL_FEE_RATE = 0.05;
+/** PayPal fixed fee passed through to buyers ($0.35, in cents). */
+export const PAYPAL_FEE_FIXED_CENTS = 35;
 /**
  * Unlimited passes meter input-equivalent tokens against their fair-use cap: an input token is 1,
  * an output token counts at the model's own output/input price ratio. A day's cap then costs the
@@ -140,11 +146,28 @@ export function passPricing(p: ModelPricing): ModelPricing {
 export const multiplier = (creditsPer1m: number) => creditsPer1m / 1_000_000;
 
 /** Upstream USD per 1M tokens → credits per 1M at cost (no markup). */
-export const costCreditsPer1m = (usdPer1m: number, idrPerUsd: number = IDR_PER_USD) =>
-  Math.ceil((usdPer1m * idrPerUsd * 1_000_000) / IDR_PER_1M_BASE_TOKENS);
+export const costCreditsPer1m = (usdPer1m: number, idrPerUsd: number = IDR_PER_USD): number => {
+  if (!Number.isFinite(usdPer1m) || usdPer1m < 0 || !Number.isFinite(idrPerUsd) || idrPerUsd <= 0) {
+    throw new RangeError('costCreditsPer1m requires a finite non-negative usdPer1m and finite positive idrPerUsd');
+  }
+  const scaled = Math.ceil((usdPer1m * idrPerUsd * 1_000_000) / IDR_PER_1M_BASE_TOKENS);
+  if (!Number.isFinite(scaled)) {
+    throw new RangeError('costCreditsPer1m overflowed to non-finite value');
+  }
+  return scaled;
+};
 
-/** Sell price from upstream cost (credits per 1M), never below 1x. */
-export const sellCreditsPer1m = (costPer1m: number) => Math.max(1_000_000, Math.ceil(costPer1m * PRICE_MARKUP));
+/** Sell price from upstream cost (credits per 1M), allowing sub-1x models while staying >= 1. */
+export const sellCreditsPer1m = (costPer1m: number): number => {
+  if (!Number.isFinite(costPer1m) || costPer1m < 0) {
+    throw new RangeError('sellCreditsPer1m requires a finite non-negative costPer1m');
+  }
+  const scaled = Math.ceil(costPer1m * PRICE_MARKUP);
+  if (!Number.isFinite(scaled)) {
+    throw new RangeError('sellCreditsPer1m overflowed to non-finite value');
+  }
+  return Math.max(1, scaled);
+};
 
 /** Package price in Rupiah (`priceCents` holds whole Rupiah for IDR, cents for USD). */
 export function packagePriceIdr(
@@ -155,11 +178,41 @@ export function packagePriceIdr(
   return currency === 'IDR' || !currency ? priceCents : Math.round((priceCents / 100) * idrPerUsd);
 }
 
-/** Package price in USD cents, never below PayPal's $1.00 floor for converted IDR packages. */
+/** Base package price in USD cents before PayPal fee pass-through or minimum checkout floor. */
+export function packageBaseUsdCents(
+  priceCents: number,
+  currency: string | null | undefined,
+  idrPerUsd: number = IDR_PER_USD,
+): number {
+  return currency === 'USD' ? priceCents : Math.round((priceCents / idrPerUsd) * 100);
+}
+
+/** Apply PayPal fee pass-through (+5% + $0.35), rounded up using exact integer math. */
+export function addPaypalFeeCents(baseUsdCents: number): number {
+  const keepPercent = Math.round((1 - PAYPAL_FEE_RATE) * 100);
+  return Math.ceil(((baseUsdCents + PAYPAL_FEE_FIXED_CENTS) * 100) / keepPercent);
+}
+
+/** True when a package's fee-inclusive PayPal checkout price meets the $5.00 minimum. */
+export function isPaypalEligiblePackage(
+  priceCents: number | null | undefined,
+  currency: string | null | undefined,
+  idrPerUsd: number = IDR_PER_USD,
+): boolean {
+  if (!priceCents || priceCents <= 0) return false;
+  return addPaypalFeeCents(packageBaseUsdCents(priceCents, currency, idrPerUsd)) >= PAYPAL_MIN_USD_CENTS;
+}
+
+/**
+ * Package price in USD cents for PayPal checkout: base USD cents with +5% + $0.35 fee
+ * pass-through, never below PayPal's $5.00 floor (applies to both USD and IDR packages).
+ * Do not pass an already fee-inclusive `payments.amountCents` into this helper.
+ */
 export function packagePriceUsdCents(
   priceCents: number,
   currency: string | null | undefined,
   idrPerUsd: number = IDR_PER_USD,
 ): number {
-  return currency === 'USD' ? priceCents : Math.max(100, Math.round((priceCents / idrPerUsd) * 100));
+  const baseUsdCents = packageBaseUsdCents(priceCents, currency, idrPerUsd);
+  return Math.max(PAYPAL_MIN_USD_CENTS, addPaypalFeeCents(baseUsdCents));
 }

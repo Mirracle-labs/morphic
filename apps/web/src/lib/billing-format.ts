@@ -1,6 +1,14 @@
 // Shared billing copy: token amounts, what a package delivers, and its price in the viewer's
 // currency. Indonesian shows Rupiah (Duitku), English shows USD (PayPal); both buy the same package.
-import { BALANCE_CREDITS_PER_IDR, IDR_PER_1M_BASE_TOKENS, TOKEN_PACK_HOURS, multiplier, packagePriceIdr, packagePriceUsdCents } from '@morphic/shared/credits';
+import {
+  BALANCE_CREDITS_PER_IDR,
+  IDR_PER_1M_BASE_TOKENS,
+  TOKEN_PACK_HOURS,
+  isPaypalEligiblePackage,
+  multiplier,
+  packagePriceIdr,
+  packagePriceUsdCents,
+} from '@morphic/shared/credits';
 
 export type PackageKind = 'balance' | 'tokens' | 'unlimited';
 
@@ -35,6 +43,9 @@ export function fmtBalance(credits: number, en: boolean, idrPerUsd: number): str
 }
 
 export function fmtDuration(hours: number, en: boolean): string {
+  if (hours === 888) {
+    return en ? '30 days + 7 bonus days' : '30 hari + bonus 7 hari';
+  }
   if (hours % 24 === 0) {
     const d = hours / 24;
     return en ? `${d} day${d === 1 ? '' : 's'}` : `${d} hari`;
@@ -42,7 +53,7 @@ export function fmtDuration(hours: number, en: boolean): string {
   return en ? `${hours} hours` : `${hours} jam`;
 }
 
-/** The price as a number plus how to print it, so a price can be animated and still read "$1.00" or "Rp4.000". */
+/** The price as a number plus how to print it, so a price can be animated and still read "$5.64" or "Rp40.000". */
 export function priceParts(
   pkg: Pick<BillingPackage, 'priceCents' | 'currency'>,
   en: boolean,
@@ -54,7 +65,7 @@ export function priceParts(
     : { value: packagePriceIdr(cents, pkg.currency, idrPerUsd), format: (value) => `Rp${Math.round(value).toLocaleString('id-ID')}` };
 }
 
-/** Price in the viewer's currency, as the gateway will charge it (PayPal floor included). */
+/** Price in the viewer's currency, as the gateway will charge it (PayPal fee & $5.00 floor included). */
 export function fmtPrice(pkg: Pick<BillingPackage, 'priceCents' | 'currency'>, en: boolean, idrPerUsd: number): string {
   const { value, format } = priceParts(pkg, en, idrPerUsd);
   return format(value);
@@ -62,14 +73,15 @@ export function fmtPrice(pkg: Pick<BillingPackage, 'priceCents' | 'currency'>, e
 
 /**
  * The undiscounted price, struck through next to a promo price: what the package is worth at the
- * base rate (token packs at Rp400 per 1M, balance at its Rupiah value). Null when the package is not
- * cheaper than that in the viewer's currency, e.g. both sit on the $1.00 PayPal floor.
+ * base rate (token packs at Rp4.000 per 1M, balance at its Rupiah value). Null when the package is
+ * not cheaper than that in the viewer's currency, or when USD/PayPal is unavailable (< $5.00 base).
  */
 export function fmtListPrice(
   pkg: Pick<BillingPackage, 'kind' | 'creditAllowance' | 'priceCents' | 'currency'>,
   en: boolean,
   idrPerUsd: number,
 ): string | null {
+  if (en && !isPaypalEligiblePackage(pkg.priceCents, pkg.currency, idrPerUsd)) return null;
   const listIdr =
     pkg.kind === 'tokens' ? Math.round((pkg.creditAllowance / 1_000_000) * IDR_PER_1M_BASE_TOKENS)
     : pkg.kind === 'balance' ? balanceIdr(pkg.creditAllowance)
@@ -77,6 +89,66 @@ export function fmtListPrice(
   const list = priceParts({ priceCents: listIdr, currency: 'IDR' }, en, idrPerUsd);
   const price = priceParts(pkg, en, idrPerUsd);
   return listIdr > 0 && list.value > price.value ? list.format(list.value) : null;
+}
+
+export interface CheckoutQuote {
+  idrPrice: number;
+  usdCents: number;
+  usdPrice: string;
+  isResumedPaypalAmount: boolean;
+  listPriceIdr: string | null;
+  listPriceUsd: string | null;
+}
+
+/**
+ * Resolve displayed checkout amounts for either a new purchase or an open resumed invoice.
+ * Stored PayPal invoice amounts (`payments.amountCents`) are already fee-inclusive, so they must
+ * never be passed through `packagePriceUsdCents` a second time.
+ */
+export function resolveCheckoutQuote(params: {
+  pkg: Pick<BillingPackage, 'priceCents' | 'creditAllowance'> & { currency?: string; kind?: PackageKind };
+  existingPayment?: {
+    provider: string;
+    amountCents?: number;
+    currency?: string;
+  } | null;
+  isOpenInvoice: boolean;
+  idrPerUsd: number;
+}): CheckoutQuote {
+  const { pkg, existingPayment, isOpenInvoice, idrPerUsd } = params;
+  const useExisting = isOpenInvoice && existingPayment?.amountCents != null;
+  const isResumedPaypalAmount =
+    useExisting &&
+    existingPayment.provider === 'paypal' &&
+    (existingPayment.currency ?? 'USD') === 'USD';
+
+  const quoted = useExisting
+    ? { priceCents: existingPayment.amountCents!, currency: existingPayment.currency ?? pkg.currency ?? 'IDR' }
+    : { priceCents: pkg.priceCents ?? 0, currency: pkg.currency ?? 'IDR' };
+
+  const idrPrice = packagePriceIdr(quoted.priceCents, quoted.currency, idrPerUsd);
+  const usdCents = isResumedPaypalAmount
+    ? existingPayment.amountCents!
+    : packagePriceUsdCents(quoted.priceCents, quoted.currency, idrPerUsd);
+  const usdPrice = (usdCents / 100).toFixed(2);
+
+  let listPriceIdr: string | null = null;
+  let listPriceUsd: string | null = null;
+  if (pkg.kind) {
+    const listIdr =
+      pkg.kind === 'tokens' ? Math.round((pkg.creditAllowance / 1_000_000) * IDR_PER_1M_BASE_TOKENS)
+      : pkg.kind === 'balance' ? balanceIdr(pkg.creditAllowance)
+      : 0;
+    listPriceIdr = fmtListPrice({ ...pkg, kind: pkg.kind, ...quoted }, false, idrPerUsd);
+    if (isResumedPaypalAmount) {
+      const listUsd = priceParts({ priceCents: listIdr, currency: 'IDR' }, true, idrPerUsd);
+      listPriceUsd = listIdr > 0 && listUsd.value > usdCents / 100 ? listUsd.format(listUsd.value) : null;
+    } else {
+      listPriceUsd = fmtListPrice({ ...pkg, kind: pkg.kind, ...quoted }, true, idrPerUsd);
+    }
+  }
+
+  return { idrPrice, usdCents, usdPrice, isResumedPaypalAmount, listPriceIdr, listPriceUsd };
 }
 
 /** One line on what the buyer gets and how it is charged. */
@@ -197,7 +269,13 @@ export function buildPricingMatrix(
   };
   const columns = kinds.map((kind): PricingColumn => {
     const pkg = cheapestByKind.get(kind)!;
-    return { kind, title: titles[kind], packageId: pkg.id, price: fmtPrice(pkg, en, idrPerUsd) };
+    const useUsd = en && isPaypalEligiblePackage(pkg.priceCents, pkg.currency, idrPerUsd);
+    const price = useUsd
+      ? fmtPrice(pkg, true, idrPerUsd)
+      : en
+        ? `${fmtPrice(pkg, false, idrPerUsd)} (QRIS)`
+        : fmtPrice(pkg, false, idrPerUsd);
+    return { kind, title: titles[kind], packageId: pkg.id, price };
   });
 
   const headline = (kind: PackageKind) => {

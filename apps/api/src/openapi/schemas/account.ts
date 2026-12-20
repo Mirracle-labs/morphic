@@ -7,7 +7,7 @@ export const BalanceResponseSchema = z
   .object({
     credits: z.number().int().openapi({
       description: 'Current remaining credit balance in atomic units',
-      example: 100000,
+      example: 4_880_000,
     }),
     updated_at: z.string().datetime().nullable().openapi({
       description: 'ISO-8601 timestamp of last balance update, or null if never updated',
@@ -158,7 +158,7 @@ export const TransactionItemSchema = z
       }),
     amount: z.number().int().openapi({
       description: 'Signed delta amount in credits (positive for credits added, negative for deducted)',
-      example: 50000,
+      example: 4_880_000,
     }),
     source_type: z.string().nullable().openapi({
       description: 'Source ledger type (balance, entitlement, or null)',
@@ -209,11 +209,11 @@ export const EntitlementItemSchema = z
     }),
     allowance: z.number().int().openapi({
       description: 'Total allocated token or credit allowance',
-      example: 1000000,
+      example: 5_000_000,
     }),
     remaining: z.number().int().openapi({
       description: 'Remaining tokens or credits available before expiry',
-      example: 850000,
+      example: 4_250_000,
     }),
     expires_at: z.string().datetime().nullable().openapi({
       description: 'ISO-8601 timestamp when the entitlement expires, or null',
@@ -268,7 +268,7 @@ export const PaymentHistoryItemSchema = z
     }),
     amount_cents: z.number().int().openapi({
       description: 'Payment amount in currency minor units (e.g. cents/rupiah)',
-      example: 15000000,
+      example: 20000,
     }),
     currency: z.string().openapi({
       description: 'Three-letter ISO currency code',
@@ -276,7 +276,7 @@ export const PaymentHistoryItemSchema = z
     }),
     credits: z.number().int().openapi({
       description: 'Credits granted for this payment upon confirmation',
-      example: 100000,
+      example: 4_880_000,
     }),
     status: z.string().openapi({
       description: 'Payment lifecycle status (e.g. pending, paid, expired, refunded)',
@@ -422,7 +422,7 @@ export const AccountExportResponseSchema = z
     }),
     balance_credits: z.number().int().openapi({
       description: 'Current remaining credit balance',
-      example: 50000,
+      example: 4_880_000,
     }),
     api_keys: z.array(AccountExportApiKeySchema).openapi({
       description: 'All API keys registered under the account (secrets excluded)',

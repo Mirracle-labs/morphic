@@ -5,7 +5,12 @@ import { markPaymentIfOpen } from '@morphic/db/billing';
 import { fulfilPayment } from '../lib/notify';
 import { rateLimitStore } from '../ratelimit';
 import { buildReceiptPdf } from '../lib/payments/receipt-pdf';
-import { packagePriceIdr, packagePriceUsdCents } from '@morphic/shared/credits';
+import {
+  isPaypalEligiblePackage,
+  PAYPAL_MIN_USD_CENTS,
+  packagePriceIdr,
+  packagePriceUsdCents,
+} from '@morphic/shared/credits';
 import { giftCardInputSchema } from '@morphic/shared/types';
 import { eq, and, inArray, sql, gt } from 'drizzle-orm';
 import {
@@ -459,6 +464,18 @@ export async function handlePaypalCreateOrder(c: Context): Promise<Response> {
   // Determine USD cents amount (IDR packages converted at app_settings.idr_per_usd)
   const idrPerUsd = await getIdrPerUsd();
   const usdAmountCents = packagePriceUsdCents(pkg.priceCents, pkg.currency, idrPerUsd);
+  if (!isPaypalEligiblePackage(pkg.priceCents, pkg.currency, idrPerUsd) || usdAmountCents < PAYPAL_MIN_USD_CENTS) {
+    return c.json(
+      {
+        error: {
+          message: 'package is below the $5.00 PayPal minimum',
+          type: 'invalid_request_error',
+          code: 'paypal_below_minimum',
+        },
+      },
+      400,
+    );
+  }
   const paymentCurrency = 'USD' as const;
 
   const idempotencyKey = randomUUID();

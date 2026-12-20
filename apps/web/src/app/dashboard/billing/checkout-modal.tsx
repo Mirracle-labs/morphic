@@ -22,9 +22,9 @@ import { useTranslation } from '@/lib/i18n';
 import { formatCredits, API_BASE_URL, cn } from '@/lib/utils';
 import dynamic from 'next/dynamic';
 import { provisionPostPaymentKey } from '@/lib/actions';
-import { fmtListPrice, packageSummary, type BillingPackage } from '@/lib/billing-format';
+import { packageSummary, resolveCheckoutQuote, type BillingPackage } from '@/lib/billing-format';
 import { apiFetch, isSessionExpiredError } from '@/lib/browser-api';
-import { packagePriceIdr, packagePriceUsdCents } from '@morphic/shared/credits';
+import { isPaypalEligiblePackage } from '@morphic/shared/credits';
 
 const PayPalButton = dynamic(() => import('@/components/PayPalButton').then((m) => m.PayPalButton), { ssr: false });
 
@@ -179,20 +179,28 @@ export function CheckoutModal({ pkg, existingPayment, provider, giftCard, sample
   const [selectedMethod, setSelectedMethod] = useState<string>('SP');
   const [categoryFilter, setCategoryFilter] = useState<PaymentCategory>('all');
 
+  const isExistingPaypal = existingPayment?.provider === 'paypal';
+  const paypalEligible = isExistingPaypal || isPaypalEligiblePackage(pkg.priceCents, pkg.currency, idrPerUsd);
+
   const [paymentProvider, setPaymentProvider] = useState<'duitku' | 'paypal'>(
-    // Resume on the original gateway; otherwise follow the viewer: English pays in USD, Indonesian in IDR.
-    existingPayment ? (existingPayment.provider === 'paypal' ? 'paypal' : 'duitku') : provider ?? (locale === 'en' ? 'paypal' : 'duitku')
+    // Resume on the original gateway; otherwise follow the viewer when PayPal is eligible (>= $5.00 base).
+    existingPayment
+      ? (isExistingPaypal ? 'paypal' : 'duitku')
+      : paypalEligible
+        ? (provider ?? (locale === 'en' ? 'paypal' : 'duitku'))
+        : 'duitku'
   );
 
-  // While a resumed invoice is still open, quote its own amount: the package price may have changed since,
-  // and the QR charges what was invoiced. A new payment (idle/error) is created at today's package price.
-  const quoted =
-    existingPayment?.amountCents != null && (status === 'waiting' || status === 'pending_paypal')
-      ? { priceCents: existingPayment.amountCents, currency: existingPayment.currency ?? pkg.currency ?? 'IDR' }
-      : pkg;
-  const idrPrice = packagePriceIdr(quoted.priceCents, quoted.currency, idrPerUsd);
-
-  const usdPrice = (packagePriceUsdCents(quoted.priceCents, quoted.currency, idrPerUsd) / 100).toFixed(2);
+  // While a resumed invoice is still open, quote its own stored amount without re-applying PayPal fees.
+  const isOpenInvoice = status === 'waiting' || status === 'pending_paypal';
+  const quote = resolveCheckoutQuote({
+    pkg,
+    existingPayment,
+    isOpenInvoice,
+    idrPerUsd,
+  });
+  const idrPrice = quote.idrPrice;
+  const usdPrice = quote.usdPrice;
 
   const isUSD = paymentProvider === 'paypal';
 
@@ -504,7 +512,7 @@ export function CheckoutModal({ pkg, existingPayment, provider, giftCard, sample
   const en = locale === 'en';
   const priceLabel = isUSD ? `$${usdPrice}` : `Rp${idrPrice.toLocaleString('id-ID')}`;
   // Promo: the base-rate price, struck through beside what is actually charged.
-  const listPrice = pkg.kind ? fmtListPrice({ ...(pkg as BillingPackage), ...quoted }, isUSD, idrPerUsd) : null;
+  const listPrice = pkg.kind ? (isUSD ? quote.listPriceUsd : quote.listPriceIdr) : null;
   const resolving = status === 'waiting' || status === 'pending_paypal' || status === 'creating';
   const focusRing = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-950 focus-visible:ring-offset-2';
   const sampleKey = provisionedToken || 'mp-live-...';
@@ -596,8 +604,13 @@ export function CheckoutModal({ pkg, existingPayment, provider, giftCard, sample
             <div role="radiogroup" aria-label={en ? 'Payment method' : 'Metode pembayaran'} className="grid grid-cols-2 gap-1 rounded-2xl bg-neutral-100 p-1">
               {(
                 [
-                  { id: 'duitku', label: 'QRIS', sub: `Rp${idrPrice.toLocaleString('id-ID')}` },
-                  { id: 'paypal', label: en ? 'PayPal / card' : 'PayPal / kartu', sub: `$${usdPrice}` },
+                  { id: 'duitku', label: 'QRIS', sub: `Rp${idrPrice.toLocaleString('id-ID')}`, disabled: false },
+                  {
+                    id: 'paypal',
+                    label: en ? 'PayPal / card' : 'PayPal / kartu',
+                    sub: paypalEligible ? `$${usdPrice}` : (en ? 'Min $5.00 (QRIS only)' : 'Min $5,00 (QRIS saja)'),
+                    disabled: !paypalEligible,
+                  },
                 ] as const
               ).map((opt) => {
                 const active = paymentProvider === opt.id;
@@ -607,14 +620,20 @@ export function CheckoutModal({ pkg, existingPayment, provider, giftCard, sample
                     type="button"
                     role="radio"
                     aria-checked={active}
+                    disabled={opt.disabled}
                     onClick={() => {
+                      if (opt.disabled) return;
                       setPaymentProvider(opt.id);
                       setErrorMsg(null);
                     }}
                     className={cn(
-                      'flex min-h-12 flex-col items-start justify-center rounded-xl px-3.5 text-left transition-colors cursor-pointer',
+                      'flex min-h-12 flex-col items-start justify-center rounded-xl px-3.5 text-left transition-colors',
                       focusRing,
-                      active ? 'bg-neutral-950' : 'hover:bg-white',
+                      opt.disabled
+                        ? 'cursor-not-allowed opacity-50'
+                        : active
+                          ? 'cursor-pointer bg-neutral-950'
+                          : 'cursor-pointer hover:bg-white',
                     )}
                   >
                     <span className={cn('text-[13px] font-semibold', active ? 'text-white' : 'text-neutral-800')}>{opt.label}</span>
@@ -626,7 +645,7 @@ export function CheckoutModal({ pkg, existingPayment, provider, giftCard, sample
           )}
 
           {/* PayPal renders its own buttons. */}
-          {paymentProvider === 'paypal' && status !== 'paid' && !resolving && status !== 'needs_review' && status !== 'failed' && (
+          {paymentProvider === 'paypal' && paypalEligible && status !== 'paid' && !resolving && status !== 'needs_review' && status !== 'failed' && (
             <PayPalButton
               packageId={pkg.id}
               giftCard={giftCard}

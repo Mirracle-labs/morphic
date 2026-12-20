@@ -15,12 +15,12 @@ afterEach(() => {
 test('parseIdrPerUsdSetting accepts positive numbers/numeric strings and falls back otherwise', () => {
   assert.equal(parseIdrPerUsdSetting(18_899), 18_899);
   assert.equal(parseIdrPerUsdSetting('18899'), 18_899);
-  assert.equal(parseIdrPerUsdSetting(undefined), 18_100);
-  assert.equal(parseIdrPerUsdSetting(''), 18_100);
-  assert.equal(parseIdrPerUsdSetting(null), 18_100);
-  assert.equal(parseIdrPerUsdSetting(0), 18_100);
-  assert.equal(parseIdrPerUsdSetting(-5), 18_100);
-  assert.equal(parseIdrPerUsdSetting('abc'), 18_100);
+  assert.equal(parseIdrPerUsdSetting(undefined), 19_100);
+  assert.equal(parseIdrPerUsdSetting(''), 19_100);
+  assert.equal(parseIdrPerUsdSetting(null), 19_100);
+  assert.equal(parseIdrPerUsdSetting(0), 19_100);
+  assert.equal(parseIdrPerUsdSetting(-5), 19_100);
+  assert.equal(parseIdrPerUsdSetting('abc'), 19_100);
 });
 
 test('getIdrPerUsd caches a successful row read within the TTL', async () => {
@@ -38,7 +38,7 @@ test('getIdrPerUsd caches a successful row read within the TTL', async () => {
 test('getIdrPerUsd falls back to IDR_PER_USD when the row is missing', async () => {
   invalidateAppSettingsCacheForTests();
   setAppSettingsLoaderForTests(async () => undefined);
-  assert.equal(await getIdrPerUsd(), 18_100);
+  assert.equal(await getIdrPerUsd(), 19_100);
 });
 
 test('getIdrPerUsd cold-start error logs once, falls back and backs off', async () => {
@@ -54,8 +54,8 @@ test('getIdrPerUsd cold-start error logs once, falls back and backs off', async 
     throw new Error('db down');
   });
   try {
-    assert.equal(await getIdrPerUsd(), 18_100);
-    assert.equal(await getIdrPerUsd(), 18_100);
+    assert.equal(await getIdrPerUsd(), 19_100);
+    assert.equal(await getIdrPerUsd(), 19_100);
     assert.equal(calls, 1, 'a failed cold read is not retried during the backoff');
     assert.equal(logs, 1, 'the cold-start fallback is logged once');
   } finally {

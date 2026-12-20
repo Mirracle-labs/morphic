@@ -187,6 +187,22 @@ test('parseModelForm: empty prices default to sellCreditsPer1m(cost) when upstre
   assert.deepEqual(r.warnings, []);
 });
 
+test('parseModelForm: sub-1x upstream cost defaults to marked-up sub-1x sell price (>= 1)', () => {
+  const r = parseModelForm(
+    form({
+      ...ok,
+      inputCreditsPer1m: '',
+      outputCreditsPer1m: '',
+      providerCostInputPer1m: '100000',
+      providerCostOutputPer1m: '0',
+    }),
+  );
+  assert.ok('values' in r);
+  assert.equal(r.values.inputCreditsPer1m, 130_000);
+  assert.equal(r.values.outputCreditsPer1m, 1);
+  assert.deepEqual(r.warnings, []);
+});
+
 test('parseModelForm: empty prices stay required without upstream cost', () => {
   assert.ok('error' in parseModelForm(form({ ...ok, inputCreditsPer1m: '' })));
   assert.ok('error' in parseModelForm(form({ ...ok, outputCreditsPer1m: '' })));

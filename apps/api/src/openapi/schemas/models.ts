@@ -50,11 +50,11 @@ export const ModelObjectSchema = z
       .object({
         input_credits_per_1m: z.number().openapi({
           description: 'Credits charged per 1M input tokens for this id',
-          example: 1_000_000,
+          example: 520_000,
         }),
         output_credits_per_1m: z.number().openapi({
           description: 'Credits charged per 1M output tokens for this id',
-          example: 2_000_000,
+          example: 1_040_000,
         }),
       })
       .optional()

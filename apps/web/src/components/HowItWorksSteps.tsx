@@ -116,8 +116,8 @@ function TopUpPreview({ locale }: { locale: string }) {
       </div>
 
       <div className="min-w-0 flex-1">
-        {/* The cheapest pack the store actually sells (see db seed). */}
-        <div className="text-sm text-neutral-400">5M Token Starter · Rp 5.000</div>
+        {/* Sample starter token pack preview for the rebased scale. */}
+        <div className="text-sm text-neutral-400">5M Token Starter · Rp 19.900</div>
         <div className="mt-1 font-mono text-2xl sm:text-3xl font-semibold tabular-nums text-white">
           <motion.span>{tokensText}</motion.span>
         </div>

@@ -48,7 +48,7 @@ function PackageFields({ pkg, models, en, withStatus }: { pkg?: PackageRow; mode
       <div>
         <label htmlFor={`${p}-kind`} className={label}>{en ? 'Type' : 'Jenis'}</label>
         <select id={`${p}-kind`} name="kind" defaultValue={pkg?.kind ?? 'tokens'} className={input}>
-          <option value="tokens">{en ? 'Token pack (all models, multiplier applies, 30 days)' : 'Paket token (semua model, pakai multiplier, 30 hari)'}</option>
+          <option value="tokens">{en ? 'Token pack (all models, multiplier applies)' : 'Paket token (semua model, pakai multiplier)'}</option>
           <option value="balance">{en ? 'Balance top-up (wallet, no expiry)' : 'Top-up balance (saldo, tanpa kedaluwarsa)'}</option>
           <option value="unlimited">{en ? 'Unlimited pass (one model, daily fair-use tokens)' : 'Unlimited (satu model, kuota fair use per hari)'}</option>
         </select>

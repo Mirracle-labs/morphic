@@ -303,7 +303,7 @@ test('P2-02: low-balance email fires once per 24h window', async () => {
   const rich = await mkUser(10_000_000);
   assert.equal(await notifyLowBalance(rich.user.id, send as never), false);
 
-  const belowFiveThousandIdr = await mkUser(4_000_000); // Rp 2.000 (< Rp 5.000 default threshold)
+  const belowFiveThousandIdr = await mkUser(2_000 * 244); // Rp 2.000 (< Rp 5.000 default threshold)
   const bodies: { subject: string; text?: string }[] = [];
   assert.equal(
     await notifyLowBalance(belowFiveThousandIdr.user.id, (async (m: { subject: string; text?: string }) => {

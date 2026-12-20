@@ -42,9 +42,9 @@ export default function PricingCalculator({
   const { locale } = useTranslation();
   const en = locale === 'en';
 
-  // Start on a paid model: a free one would show 0 and say nothing about cost.
+  // Start on a model priced at least 0.01x so ultra-budget models ($0.01-$0.02/1M) remain selectable as the default.
   const [selectedModelId, setSelectedModelId] = useState<string>(
-    () => (models.find((m) => m.inputCreditsPer1m >= 1_000_000) ?? models[0])?.id ?? '',
+    () => (models.find((m) => Number.isFinite(m.inputCreditsPer1m) && m.inputCreditsPer1m >= 10_000) ?? models[0])?.id ?? '',
   );
   const [inputMillions, setInputMillions] = useState<number>(10);
   const [outputMillions, setOutputMillions] = useState<number>(2);

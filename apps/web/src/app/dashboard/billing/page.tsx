@@ -41,8 +41,8 @@ const loadShowcase = () => memo('dashboard:model-showcase', LIVE_TTL_MS, async (
       .from(s.modelProviderPool),
   ]);
   const ids = readyModelIds(models, providers, pool);
-  // Skip near-free local models: "10M tokens buy 100 billion" would only mislead.
-  const ready = models.filter((m) => ids.has(m.id) && m.out >= 1_000_000).sort((a, b) => a.out - b.out);
+  // Keep ultra-budget models down to 0.01x (10,000 credits/1M, e.g. $0.01-$0.02/1M) while skipping 0x/near-free entries.
+  const ready = models.filter((m) => ids.has(m.id) && Number.isFinite(m.out) && m.out >= 10_000).sort((a, b) => a.out - b.out);
   const picks = ready.length <= 4 ? ready : [0, 1, 2, 3].map((i) => ready[Math.round((i * (ready.length - 1)) / 3)]!);
   return picks.map((m) => ({ id: m.publicModelId, name: m.name, out: m.out }));
 });

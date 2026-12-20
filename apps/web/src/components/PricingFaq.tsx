@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useTranslation } from '@/lib/i18n';
 import { Plus } from 'lucide-react';
-import { TOKEN_PACK_HOURS } from '@morphic/shared/credits';
+import { TOKEN_PACK_HOURS, isPaypalEligiblePackage } from '@morphic/shared/credits';
 import { fmtDuration, fmtPrice, fmtTokens, type BillingPackage } from '@/lib/billing-format';
 
 const EASE = [0.16, 1, 0.3, 1] as const;
@@ -21,8 +21,8 @@ const BILLING_FAQS: BillingFaqItem[] = [
       en: 'Do purchased credits expire?',
     },
     a: {
-      id: `Saldo (isi saldo) tidak pernah hangus. Token pack berlaku ${TOKEN_PACK_HOURS / 24} hari sejak dibeli, dan Unlimited Pass berlaku sesuai durasinya.`,
-      en: `Balance top-ups never expire. Token packs are valid for ${TOKEN_PACK_HOURS / 24} days from purchase, and an Unlimited Pass lasts for its stated duration.`,
+      id: `Saldo (isi saldo) tidak pernah hangus. Token pack berlaku sesuai durasi paket (standar ${TOKEN_PACK_HOURS / 24} hari, dengan bonus hari pada paket tertentu), dan Unlimited Pass berlaku sesuai durasinya.`,
+      en: `Balance top-ups never expire. Token packs are valid for the duration listed on the package (typically ${TOKEN_PACK_HOURS / 24} days, with bonus days on select packs), and an Unlimited Pass lasts for its stated duration.`,
     },
   },
   {
@@ -74,8 +74,12 @@ function passFaq(packages: BillingPackage[], idrPerUsd: number): BillingFaqItem 
   const hours = pass.durationHours ?? 24;
   const text = (en: boolean) => {
     const model = pass.modelDisplayName ?? (en ? 'one model' : 'satu model');
+    const paypalEligible = isPaypalEligiblePackage(pass.priceCents, pass.currency, idrPerUsd);
+    const enPrice = paypalEligible
+      ? `${fmtPrice(pass, true, idrPerUsd)}, or ${fmtPrice(pass, false, idrPerUsd)} via QRIS`
+      : `${fmtPrice(pass, false, idrPerUsd)} via QRIS`;
     return en
-      ? `A pass (from ${fmtPrice(pass, true, idrPerUsd)}, or ${fmtPrice(pass, false, idrPerUsd)} via QRIS) lets you use ${model} without a multiplier for ${fmtDuration(hours, true)} from activation, up to ${fmtTokens(pass.creditAllowance, true)} a day.`
+      ? `A pass (from ${enPrice}) lets you use ${model} without a multiplier for ${fmtDuration(hours, true)} from activation, up to ${fmtTokens(pass.creditAllowance, true)} a day.`
       : `Pass (mulai ${fmtPrice(pass, false, idrPerUsd)}) memberi akses ${model} tanpa multiplier selama ${fmtDuration(hours, false)} sejak aktif, maksimal ${fmtTokens(pass.creditAllowance, false)} per hari.`;
   };
   return {
