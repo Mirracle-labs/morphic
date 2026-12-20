@@ -82,6 +82,22 @@ export async function updatePool(formData: FormData): Promise<AdminActionResult>
   if ('error' in parsed) return { ok: false, message: parsed.error };
   const { values } = parsed;
 
+  if (values.slug !== undefined) {
+    const modelRows = await db.select({ publicModelId: s.models.publicModelId }).from(s.models);
+    const conflict = poolSlugConflictsWithModel(
+      values.slug,
+      modelRows.map((row) => row.publicModelId),
+    );
+    if (conflict) {
+      return {
+        ok: false,
+        message: en
+          ? `Pool slug "${values.slug}" matches the model Public Model ID "${conflict}" after normalization. Choose a different slug. (kode: pool_slug_conflict)`
+          : `Slug pool "${values.slug}" sama dengan Public Model ID "${conflict}" setelah normalisasi. Pilih slug lain. (kode: pool_slug_conflict)`,
+      };
+    }
+  }
+
   try {
     const [updated] = await db
       .update(s.modelPools)
@@ -102,6 +118,14 @@ export async function updatePool(formData: FormData): Promise<AdminActionResult>
   } catch (err) {
     const pgCode = extractPgCode(err);
     console.error('[updatePool] failed:', { pgCode, id, err });
+    if (pgCode === '23505') {
+      return {
+        ok: false,
+        message: en
+          ? `Pool slug "${values.slug}" is already used. Choose a different slug. (kode: 23505)`
+          : `Slug pool "${values.slug}" sudah dipakai. Pilih slug lain. (kode: 23505)`,
+      };
+    }
     return {
       ok: false,
       message: en

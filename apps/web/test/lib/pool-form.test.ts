@@ -6,6 +6,7 @@ import {
   parsePoolForm,
   poolDeleteMemberRefusalMessage,
   poolSlugConflictsWithModel,
+  slugifyPoolDisplayName,
 } from '../../src/lib/pool-form.ts';
 
 const form = (o: Record<string, string>) => {
@@ -62,14 +63,14 @@ test('parsePoolForm parses optional cached input credits and null when empty', (
   assert.equal(empty.values.cachedInputCreditsPer1m, null);
 });
 
-test('parsePoolForm summary: update ignores slug, supports decimals in floor and bool unchecked', () => {
+test('parsePoolForm summary: update parses editable slug when sent, supports decimals in floor and bool unchecked', () => {
   const r = parsePoolForm(
-    form({ ...base, slug: 'changed-ignored', marginFloorBps: '12.34', floorEnabled: '' }),
+    form({ ...base, slug: 'changed-slug', marginFloorBps: '12.34', floorEnabled: '' }),
     false,
     { requireSlug: false },
   );
   assert.ok('values' in r);
-  assert.equal('slug' in r.values, false);
+  assert.equal(r.values.slug, 'changed-slug');
   assert.equal(r.values.marginFloorBps, 1234);
   assert.equal(r.values.floorEnabled, false);
   assert.ok('values' in parsePoolForm(form({ ...base, shareWindowMinutes: '1440' }), true, { requireSlug: true }));
@@ -146,4 +147,26 @@ test('parseOptionalPgInt4Input enforces the int4 range for pool-entry cached cos
   const localized = parseOptionalPgInt4Input('2147483648', false, 'Cached input cost / 1M', 'Biaya input cache / 1M');
   assert.ok('error' in localized);
   assert.match(localized.error, /Biaya input cache/);
+});
+
+test('slugifyPoolDisplayName converts display names into valid pool slugs', () => {
+  assert.equal(slugifyPoolDisplayName('Morphic Flash Uncensored'), 'morphic-flash-uncensored');
+  assert.equal(slugifyPoolDisplayName('  123 Fast Chat!!  '), 'fast-chat');
+  assert.equal(slugifyPoolDisplayName('A very long pool display name that exceeds thirty two chars'), 'a-very-long-pool-display-name-th');
+  assert.equal(slugifyPoolDisplayName('---'), '');
+});
+
+test('parsePoolForm validates editable slug on update when present and omits it when absent', () => {
+  const { slug: _omit, ...withoutSlug } = base;
+  const noSlug = parsePoolForm(form(withoutSlug), true, { requireSlug: false });
+  assert.ok('values' in noSlug);
+  assert.equal(noSlug.values.slug, undefined);
+
+  const renamed = parsePoolForm(form({ ...base, slug: 'morphic-flash-uncensored' }), true, { requireSlug: false });
+  assert.ok('values' in renamed);
+  assert.equal(renamed.values.slug, 'morphic-flash-uncensored');
+
+  const invalid = parsePoolForm(form({ ...base, slug: 'Bad Slug!' }), true, { requireSlug: false });
+  assert.ok('error' in invalid);
+  assert.match(invalid.error, /invalid_slug/);
 });

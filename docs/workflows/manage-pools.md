@@ -71,10 +71,10 @@ with `no cost set`, state that its cost is unknown.
 ### 3. Make the change in `/admin/pools`
 
 1. Sign in as an admin and open `/admin/pools`.
-2. To create a pool, fill **Create a pool** and save. The slug is fixed after creation and must not
-   match any model Public Model ID after normalization.
-3. To edit a pool, open **Edit pool settings**, change the fields and save. Changing input or output
-   credits asks for confirmation; direct model IDs keep their own prices. The slug cannot be changed.
+2. To create a pool, fill **Create a pool** and save. The slug auto-generates from Display name,
+   stays editable, and must not match any model Public Model ID after normalization.
+3. To edit a pool, open **Edit pool settings**, change the fields and save. Changing the slug or
+   input/output credits asks for confirmation; direct model IDs keep their own prices.
 4. To pause a pool, use **Deactivate** and confirm. **Activate** turns it back on. **Delete** only works
    when no models belong to the pool; move members to another pool or "No pool" first.
 5. To change the IDR/USD rate: enter the new whole number in **IDR/USD rate**, click **Preview cost

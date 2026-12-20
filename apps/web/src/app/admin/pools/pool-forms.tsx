@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { Plus } from 'lucide-react';
 import type { PoolReportPool } from '@morphic/db/pool-report';
 import { createPool, updatePool } from '@/lib/admin-actions/pools';
+import { slugifyPoolDisplayName } from '@/lib/pool-form';
 import { ActionForm } from '../_components/action-form';
 import { Field } from '../models/models-forms';
 import { cardClass, inputClass, monoClass, primaryBtnClass } from './pool-ui';
@@ -31,6 +32,7 @@ export function PoolFields({
   defaults,
   includeSlug,
   disabled,
+  onSlugChange,
   onInputPriceChange,
   onOutputPriceChange,
 }: {
@@ -38,18 +40,60 @@ export function PoolFields({
   defaults: PoolFormDefaults;
   includeSlug: boolean;
   disabled?: boolean;
+  onSlugChange?: (value: string) => void;
   onInputPriceChange?: (value: string) => void;
   onOutputPriceChange?: (value: string) => void;
 }) {
+  const initialSlug = defaults.slug ?? '';
+  const [displayName, setDisplayName] = useState(defaults.displayName);
+  const [slug, setSlug] = useState(initialSlug);
+  const [slugEditedManually, setSlugEditedManually] = useState(
+    () => initialSlug !== '' && initialSlug !== slugifyPoolDisplayName(defaults.displayName),
+  );
+
+  const handleDisplayNameChange = (nextName: string) => {
+    setDisplayName(nextName);
+    if (includeSlug && !slugEditedManually) {
+      const nextSlug = slugifyPoolDisplayName(nextName);
+      setSlug(nextSlug);
+      onSlugChange?.(nextSlug);
+    }
+  };
+
+  const handleSlugChange = (nextSlug: string) => {
+    setSlug(nextSlug);
+    setSlugEditedManually(nextSlug.trim() !== '');
+    onSlugChange?.(nextSlug);
+  };
+
   return (
     <div className="grid grid-cols-1 gap-x-4 gap-y-4 sm:grid-cols-2 md:grid-cols-4">
+      <Field
+        label={en ? 'Display name' : 'Nama tampilan'}
+        tip={
+          en
+            ? 'Name shown on pricing and model cards. Auto-fills the slug unless edited manually.'
+            : 'Nama yang ditampilkan di kartu harga dan kartu model. Otomatis mengisi slug kecuali diedit manual.'
+        }
+      >
+        <input
+          name="displayName"
+          aria-label={en ? 'Display name' : 'Nama tampilan'}
+          className={inputClass}
+          value={displayName}
+          onChange={(e) => handleDisplayNameChange(e.target.value)}
+          disabled={disabled}
+          required
+        />
+      </Field>
+
       {includeSlug && (
         <Field
           label="Slug"
           tip={
             en
-              ? 'Clients send this as model: "slug". It cannot be changed later and cannot match any model Public Model ID.'
-              : 'Klien mengirim ini sebagai model: "slug". Tidak bisa diubah setelah dibuat dan tidak boleh sama dengan Public Model ID mana pun.'
+              ? 'Clients send this as model: "slug". Auto-generated from Display name, editable anytime, and cannot match any model Public Model ID.'
+              : 'Klien mengirim ini sebagai model: "slug". Terisi otomatis dari Nama tampilan, tetap bisa diedit manual, dan tidak boleh sama dengan Public Model ID mana pun.'
           }
         >
           <input
@@ -59,30 +103,13 @@ export function PoolFields({
             placeholder="fast-chat"
             pattern="^[a-z][a-z0-9-]{1,31}$"
             maxLength={32}
-            defaultValue={defaults.slug ?? ''}
+            value={slug}
+            onChange={(e) => handleSlugChange(e.target.value)}
             disabled={disabled}
             required
           />
         </Field>
       )}
-
-      <Field
-        label={en ? 'Display name' : 'Nama tampilan'}
-        tip={
-          en
-            ? 'Name shown on pricing and model cards.'
-            : 'Nama yang ditampilkan di kartu harga dan kartu model.'
-        }
-      >
-        <input
-          name="displayName"
-          aria-label={en ? 'Display name' : 'Nama tampilan'}
-          className={inputClass}
-          defaultValue={defaults.displayName}
-          disabled={disabled}
-          required
-        />
-      </Field>
 
       <Field
         label={en ? 'Status' : 'Status'}
@@ -398,9 +425,11 @@ export function CreatePoolForm({ en }: { en: boolean }) {
 }
 
 export function EditPoolForm({ pool, en }: { pool: PoolReportPool; en: boolean }) {
+  const [slug, setSlug] = useState(pool.settings.slug);
   const [inputPrice, setInputPrice] = useState(String(pool.settings.inputCreditsPer1m));
   const [outputPrice, setOutputPrice] = useState(String(pool.settings.outputCreditsPer1m));
   const defaults: PoolFormDefaults = {
+    slug: pool.settings.slug,
     displayName: pool.settings.displayName,
     description: pool.settings.description ?? '',
     descriptionId: pool.settings.descriptionId ?? '',
@@ -416,9 +445,44 @@ export function EditPoolForm({ pool, en }: { pool: PoolReportPool; en: boolean }
     shareWindowMinutes: pool.settings.shareWindowMinutes,
     shareMinSample: pool.settings.shareMinSample,
   };
+  const slugChanged = slug.trim() !== pool.settings.slug;
   const pricesChanged =
     Number(inputPrice) !== pool.settings.inputCreditsPer1m ||
     Number(outputPrice) !== pool.settings.outputCreditsPer1m;
+
+  const confirm =
+    slugChanged || pricesChanged
+      ? {
+          title:
+            slugChanged && pricesChanged
+              ? en
+                ? 'Change pool slug and price'
+                : 'Ubah slug dan harga pool'
+              : slugChanged
+                ? en
+                  ? 'Change pool slug'
+                  : 'Ubah slug pool'
+                : en
+                  ? 'Change pool price'
+                  : 'Ubah harga pool',
+          description: [
+            slugChanged
+              ? en
+                ? `Rename slug from "${pool.settings.slug}" to "${slug.trim() || '?'}"? Clients still sending "${pool.settings.slug}" will receive 404 until updated.`
+                : `Ubah slug dari "${pool.settings.slug}" ke "${slug.trim() || '?'}"? Klien yang masih mengirim "${pool.settings.slug}" akan menerima 404 sampai diperbarui.`
+              : null,
+            pricesChanged
+              ? en
+                ? `Save the new pool price (input ${inputPrice || '?'} / output ${outputPrice || '?'} credits per 1M)? New pool requests use it, and the API picks the change up within 30 seconds. Direct model IDs keep their own prices.`
+                : `Simpan harga pool baru (input ${inputPrice || '?'} / output ${outputPrice || '?'} kredit per 1M)? Request pool baru memakainya, dan API mengambil perubahan dalam 30 detik. ID model langsung tetap memakai harganya sendiri.`
+              : null,
+          ]
+            .filter(Boolean)
+            .join(' '),
+          confirmLabel: en ? 'Save changes' : 'Simpan perubahan',
+          tone: 'warning' as const,
+        }
+      : undefined;
 
   return (
     <ActionForm
@@ -426,25 +490,15 @@ export function EditPoolForm({ pool, en }: { pool: PoolReportPool; en: boolean }
       submitLabel={en ? 'Save settings' : 'Simpan pengaturan'}
       submitClassName={primaryBtnClass}
       toastPlacement="inline"
-      confirm={
-        pricesChanged
-          ? {
-              title: en ? 'Change pool price' : 'Ubah harga pool',
-              description: en
-                ? `Save the new pool price (input ${inputPrice || '?'} / output ${outputPrice || '?'} credits per 1M)? New pool requests use it, and the API picks the change up within 30 seconds. Direct model IDs keep their own prices.`
-                : `Simpan harga pool baru (input ${inputPrice || '?'} / output ${outputPrice || '?'} kredit per 1M)? Request pool baru memakainya, dan API mengambil perubahan dalam 30 detik. ID model langsung tetap memakai harganya sendiri.`,
-              confirmLabel: en ? 'Save price' : 'Simpan harga',
-              tone: 'warning',
-            }
-          : undefined
-      }
+      confirm={confirm}
       className="space-y-4"
     >
       <input type="hidden" name="id" value={pool.settings.id} />
       <PoolFields
         en={en}
         defaults={defaults}
-        includeSlug={false}
+        includeSlug
+        onSlugChange={setSlug}
         onInputPriceChange={setInputPrice}
         onOutputPriceChange={setOutputPrice}
       />

@@ -3,6 +3,16 @@ import { normalizeModelId } from '@morphic/shared/models';
 export const POOL_SLUG_RE = /^[a-z][a-z0-9-]{1,31}$/;
 const MAX_PG_INT4 = 2_147_483_647;
 
+/** Convert a pool display name into a valid pool slug (`^[a-z][a-z0-9-]{1,31}$` when >= 2 chars). */
+export function slugifyPoolDisplayName(displayName: string): string {
+  return displayName
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^[^a-z]+/, '')
+    .slice(0, 32)
+    .replace(/-+$/, '');
+}
+
 export interface ParsedPoolValues {
   slug?: string;
   displayName: string;
@@ -109,7 +119,7 @@ export function parsePoolForm(
   const str = (key: string) => String(formData.get(key) ?? '').trim();
 
   let slug: string | undefined;
-  if (options.requireSlug) {
+  if (options.requireSlug || formData.has('slug')) {
     slug = str('slug');
     if (!POOL_SLUG_RE.test(slug)) {
       return {
