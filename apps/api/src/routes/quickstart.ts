@@ -1,8 +1,10 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { db, schema as s } from '@morphic/db';
-import { asc, eq } from 'drizzle-orm';
+import { asc } from 'drizzle-orm';
 import { readyModelIds } from '@morphic/shared/model-readiness';
+import { normalizeModelId } from '@morphic/shared/models';
+import { routablePools } from '../domain/router';
 
 /**
  * Public install scripts: `curl -fsSL <url> | bash` (macOS/Linux) and `irm <url> | iex`
@@ -20,10 +22,20 @@ let cached: { at: number; models: Array<{ id: string; name: string }> } | null =
 
 async function activeModels() {
   if (cached && Date.now() - cached.at < CACHE_MS) return cached.models;
-  const models = await db
-    .select({ id: s.models.publicModelId, name: s.models.displayName })
-    .from(s.models)
-    .where(eq(s.models.status, 'active'));
+  const [allModels, pools] = await Promise.all([
+    db
+      .select({ id: s.models.publicModelId, name: s.models.displayName, status: s.models.status })
+      .from(s.models),
+    routablePools(),
+  ]);
+  const models = allModels
+    .filter((m) => m.status === 'active')
+    .map(({ id, name }) => ({ id, name }));
+  const modelIds = new Set(allModels.map((m) => normalizeModelId(m.id)));
+  for (const pool of pools.entries) {
+    if (modelIds.has(normalizeModelId(pool.slug))) continue;
+    models.push({ id: pool.slug, name: pool.displayName });
+  }
   cached = { at: Date.now(), models };
   return models;
 }
@@ -250,9 +262,15 @@ type OpencodeModel = {
 };
 let readyCache: { at: number; models: Record<string, OpencodeModel> } | null = null;
 
+/** Clear quickstart caches after DB changes or between tests. */
+export function resetQuickstartCacheForTests(): void {
+  cached = null;
+  readyCache = null;
+}
+
 async function readyOpencodeModels() {
   if (readyCache && Date.now() - readyCache.at < CACHE_MS) return readyCache.models;
-  const [models, providers, pool] = await Promise.all([
+  const [models, providers, pool, pools] = await Promise.all([
     db
       .select({
         id: s.models.id,
@@ -262,9 +280,9 @@ async function readyOpencodeModels() {
         displayName: s.models.displayName,
         contextLength: s.models.contextLength,
         capabilities: s.models.capabilities,
+        status: s.models.status,
       })
-      .from(s.models)
-      .where(eq(s.models.status, 'active')),
+      .from(s.models),
     // Credential columns only decide readiness; nothing from them is returned.
     db
       .select({
@@ -283,12 +301,14 @@ async function readyOpencodeModels() {
       })
       .from(s.modelProviderPool)
       .orderBy(asc(s.modelProviderPool.priority)),
+    routablePools(),
   ]);
-  const ready = readyModelIds(models, providers, pool);
+  const activeModels = models.filter((m) => m.status === 'active');
+  const ready = readyModelIds(activeModels, providers, pool);
   const maxOut = new Map<string, number>();
   for (const p of pool) if (p.isEnabled && p.maxOutputTokens && !maxOut.has(p.modelId)) maxOut.set(p.modelId, p.maxOutputTokens);
-  const out = Object.fromEntries(
-    models
+  const out: Record<string, OpencodeModel> = Object.fromEntries(
+    activeModels
       .filter((m) => ready.has(m.id))
       .map((m) => {
         const caps = (m.capabilities ?? []).map((c) => c.toLowerCase());
@@ -304,6 +324,21 @@ async function readyOpencodeModels() {
         ];
       }),
   );
+  const modelIds = new Set(models.map((m) => normalizeModelId(m.publicModelId)));
+  for (const poolEntry of pools.entries) {
+    if (modelIds.has(normalizeModelId(poolEntry.slug))) continue;
+    const caps = poolEntry.capabilities.map((c) => c.toLowerCase());
+    out[poolEntry.slug] = {
+      name: poolEntry.displayName,
+      limit: {
+        context: poolEntry.contextLength,
+        output: Math.min(OUTPUT_CAP, poolEntry.contextLength),
+      },
+      reasoning: caps.includes('reasoning'),
+      tool_call: !caps.includes('no-tools'),
+      attachment: caps.includes('multimodal') || caps.includes('vision'),
+    };
+  }
   readyCache = { at: Date.now(), models: out };
   return out;
 }
