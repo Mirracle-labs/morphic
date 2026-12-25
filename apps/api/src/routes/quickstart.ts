@@ -6,19 +6,105 @@ import { readyModelIds } from '@morphic/shared/model-readiness';
 import { normalizeModelId } from '@morphic/shared/models';
 import { routablePools } from '../domain/router';
 
-/**
- * Public install scripts: `curl -fsSL <url> | bash` (macOS/Linux) and `irm <url> | iex`
- * (Windows PowerShell). They contain no secrets: the API key is read from the caller's own
- * environment ($MORPHIC_API_KEY) and only ever written to a local file on their machine.
- *
- * Only MORPHIC_-prefixed variables choose the gateway. A generic BASE_URL is often set by other
- * tools (one user's pointed at another AI service), and following it would send the Morphic key
- * there. API_KEY is still accepted as a fallback for the key, but only if it looks like mp-...
- */
 const quickstart = new Hono();
 
 const CACHE_MS = 60_000;
+const SAFE_HOST_RE = /^[a-zA-Z0-9.-]+(:[0-9]{1,5})?$/;
+const SAFE_PROTO_RE = /^https?$/;
+const OPENCODE_ENV = 'MORPHIC_API_KEY';
+const KEY_PROMPT = 'Morphic API key (mp-...): ';
+const OUTPUT_CAP = Number(process.env.HARD_RESERVE_CAP ?? 16384);
+
+const POSIX_AUTH_COMMAND = [
+  'sh',
+  '-c',
+  [
+    `k="\${${OPENCODE_ENV}:-}"`,
+    `if [ -z "$k" ] && (exec </dev/tty) 2>/dev/null; then`,
+    `  printf '${KEY_PROMPT}' >&2`,
+    `  IFS= read -r k </dev/tty`,
+    `fi`,
+    `case "$k" in`,
+    `  *[![:space:]]*) printf '%s' "$k" ;;`,
+    `  *) printf 'Set ${OPENCODE_ENV}=mp-... or run with an interactive terminal.\\n' >&2; exit 1 ;;`,
+    `esac`,
+  ].join('\n'),
+];
+
+const POWERSHELL_AUTH_COMMAND = [
+  'powershell',
+  '-NoProfile',
+  '-Command',
+  `$k = [Environment]::GetEnvironmentVariable('${OPENCODE_ENV}'); if (-not $k -and [Environment]::UserInteractive -and -not [Console]::IsInputRedirected) { $k = Read-Host '${KEY_PROMPT.replace(/:\s*$/, '')}' }; if ([string]::IsNullOrWhiteSpace($k)) { [Console]::Error.WriteLine('Set ${OPENCODE_ENV}=mp-... or run in an interactive terminal.'); exit 1 }; [Console]::Out.Write($k)`,
+];
+
+type OpencodeModel = {
+  name: string;
+  limit: { context: number; output: number };
+  reasoning: boolean;
+  tool_call: boolean;
+  attachment: boolean;
+};
+
 let cached: { at: number; models: Array<{ id: string; name: string }> } | null = null;
+let readyCache: { at: number; models: Record<string, OpencodeModel> } | null = null;
+
+export function resetQuickstartCacheForTests(): void {
+  cached = null;
+  readyCache = null;
+}
+
+function pickDefaultModel(models: Array<{ id: string }>): string {
+  return (
+    models.find((m) => m.id.startsWith('deepseek-v4'))?.id ||
+    models.find((m) => m.id.toLowerCase().includes('deepseek'))?.id ||
+    models[0]?.id ||
+    'deepseek-v4'
+  );
+}
+
+function gatewayBase(c: { req: { url: string; header: (name: string) => string | undefined } }): string {
+  const configured = process.env.NEXT_PUBLIC_GATEWAY_URL?.trim();
+  if (configured) {
+    return `${configured.replace(/\/+$/, '')}/v1`;
+  }
+  const url = new URL(c.req.url);
+  const rawHost = c.req.header('host')?.trim() || url.host;
+  const rawProto = c.req.header('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
+  const proto =
+    rawProto && SAFE_PROTO_RE.test(rawProto)
+      ? rawProto
+      : url.protocol === 'https:'
+        ? 'https'
+        : 'http';
+  if (rawHost && SAFE_HOST_RE.test(rawHost)) {
+    return `${proto}://${rawHost}/v1`;
+  }
+  return `${url.origin.replace(/\/+$/, '')}/v1`;
+}
+
+function modelsMap(models: Array<{ id: string; name: string }>) {
+  return Object.fromEntries(models.map((m) => [m.id, { name: m.name }]));
+}
+
+function toOpencodeModel(
+  name: string,
+  contextLength: number,
+  maxOutputTokens: number | undefined,
+  capabilities: readonly string[] | null | undefined,
+): OpencodeModel {
+  const caps = (capabilities ?? []).map((c) => c.toLowerCase());
+  return {
+    name,
+    limit: {
+      context: contextLength,
+      output: Math.min(maxOutputTokens ?? OUTPUT_CAP, OUTPUT_CAP, contextLength),
+    },
+    reasoning: caps.includes('reasoning'),
+    tool_call: !caps.includes('no-tools'),
+    attachment: caps.includes('multimodal') || caps.includes('vision'),
+  };
+}
 
 async function activeModels() {
   if (cached && Date.now() - cached.at < CACHE_MS) return cached.models;
@@ -40,45 +126,73 @@ async function activeModels() {
   return models;
 }
 
-// Strict allowlist: hostname labels + optional port, and http/https schemes only.
-// Rejects any shell metacharacters (quotes, semicolons, backticks, $, spaces, etc.)
-// before they reach script templates, and ignores spoofable X-Forwarded-Host.
-const SAFE_HOST_RE = /^[a-zA-Z0-9.-]+(:[0-9]{1,5})?$/;
-const SAFE_PROTO_RE = /^https?$/;
-
-const gatewayBase = (c: { req: { url: string; header: (name: string) => string | undefined } }) => {
-  const configured = process.env.NEXT_PUBLIC_GATEWAY_URL?.trim();
-  if (configured) {
-    return `${configured.replace(/\/+$/, '')}/v1`;
+async function readyOpencodeModels(): Promise<Record<string, OpencodeModel>> {
+  if (readyCache && Date.now() - readyCache.at < CACHE_MS) return readyCache.models;
+  const [models, providers, pool, pools] = await Promise.all([
+    db
+      .select({
+        id: s.models.id,
+        providerId: s.models.providerId,
+        fallbackProviderId: s.models.fallbackProviderId,
+        publicModelId: s.models.publicModelId,
+        displayName: s.models.displayName,
+        contextLength: s.models.contextLength,
+        capabilities: s.models.capabilities,
+        status: s.models.status,
+      })
+      .from(s.models),
+    db
+      .select({
+        id: s.providers.id,
+        status: s.providers.status,
+        encryptedCredentials: s.providers.encryptedCredentials,
+        credentialReference: s.providers.credentialReference,
+      })
+      .from(s.providers),
+    db
+      .select({
+        modelId: s.modelProviderPool.modelId,
+        providerId: s.modelProviderPool.providerId,
+        isEnabled: s.modelProviderPool.isEnabled,
+        maxOutputTokens: s.modelProviderPool.maxOutputTokens,
+      })
+      .from(s.modelProviderPool)
+      .orderBy(asc(s.modelProviderPool.priority)),
+    routablePools(),
+  ]);
+  const liveModels = models.filter((m) => m.status === 'active');
+  const ready = readyModelIds(liveModels, providers, pool);
+  const maxOut = new Map<string, number>();
+  for (const p of pool) {
+    if (p.isEnabled && p.maxOutputTokens && !maxOut.has(p.modelId)) {
+      maxOut.set(p.modelId, p.maxOutputTokens);
+    }
   }
-  const url = new URL(c.req.url);
-  const rawHost = c.req.header('host')?.trim() || url.host;
-  const rawProto = c.req.header('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
-  const proto =
-    rawProto && SAFE_PROTO_RE.test(rawProto)
-      ? rawProto
-      : url.protocol === 'https:'
-        ? 'https'
-        : 'http';
-  if (rawHost && SAFE_HOST_RE.test(rawHost)) {
-    return `${proto}://${rawHost}/v1`;
+  const out: Record<string, OpencodeModel> = {};
+  for (const m of liveModels) {
+    if (!ready.has(m.id)) continue;
+    out[m.publicModelId] = toOpencodeModel(m.displayName, m.contextLength, maxOut.get(m.id), m.capabilities);
   }
-  return `${url.origin.replace(/\/+$/, '')}/v1`;
-};
-const modelsMap = (models: Array<{ id: string; name: string }>) =>
-  Object.fromEntries(models.map((m) => [m.id, { name: m.name }]));
+  const modelIds = new Set(models.map((m) => normalizeModelId(m.publicModelId)));
+  for (const poolEntry of pools.entries) {
+    if (modelIds.has(normalizeModelId(poolEntry.slug))) continue;
+    out[poolEntry.slug] = toOpencodeModel(
+      poolEntry.displayName,
+      poolEntry.contextLength,
+      undefined,
+      poolEntry.capabilities,
+    );
+  }
+  readyCache = { at: Date.now(), models: out };
+  return out;
+}
 
 export async function handleOpencodeBash(c: Context): Promise<Response> {
   const models = await activeModels();
-  const defaultModel =
-    models.find((m) => m.id.startsWith('deepseek-v4'))?.id ||
-    models.find((m) => m.id.toLowerCase().includes('deepseek'))?.id ||
-    models[0]?.id ||
-    'deepseek-v4';
+  const defaultModel = pickDefaultModel(models);
   const modelsJson = JSON.stringify(modelsMap(models), null, 2)
     .split('\n')
     .join('\n      ')
-    // Goes inside an unquoted heredoc: keep $, ` and \ literal.
     .replace(/[\\$`]/g, '\\$&');
   const defaultBase = gatewayBase(c);
 
@@ -101,7 +215,6 @@ case "$API_KEY" in
   mp-*) ;;
   *) echo "x MORPHIC_API_KEY should start with mp-. Copy it from your Morphic dashboard (API Keys)." >&2; exit 1 ;;
 esac
-# Keys are [A-Za-z0-9_-] only; anything else would break the JSON written below.
 if ! printf '%s' "$API_KEY" | grep -Eq '^mp-[A-Za-z0-9_-]+$'; then
   echo "x MORPHIC_API_KEY contains unexpected characters." >&2
   exit 1
@@ -154,20 +267,9 @@ echo "  New Morphic models: run once  opencode auth login \${BASE_URL%/v1}"
   });
 }
 
-quickstart.get('/opencode.sh', handleOpencodeBash);
-
-// Windows: same job as opencode.sh. Runs inside the user's own PowerShell session via
-// `irm ... | iex`, so it must never call `exit` (that would close their window): errors stop the
-// script block with `return`. Works on Windows PowerShell 5.1 and PowerShell 7.
 export async function handleOpencodePs1(c: Context): Promise<Response> {
   const models = await activeModels();
-  const defaultModel =
-    models.find((m) => m.id.startsWith('deepseek-v4'))?.id ||
-    models.find((m) => m.id.toLowerCase().includes('deepseek'))?.id ||
-    models[0]?.id ||
-    'deepseek-v4';
-  // Single-quoted here-string: PowerShell expands nothing inside it. The only terminator is a
-  // line starting with '@, which JSON.stringify output can never produce.
+  const defaultModel = pickDefaultModel(models);
   const modelsJson = JSON.stringify(modelsMap(models), null, 2);
   const defaultBase = gatewayBase(c);
 
@@ -177,7 +279,6 @@ export async function handleOpencodePs1(c: Context): Promise<Response> {
 #   irm ${defaultBase.replace(/\/v1$/, '')}/quickstart/opencode.ps1 | iex
 & {
   $ErrorActionPreference = 'Stop'
-  # Windows PowerShell 5.1 on older builds defaults to TLS 1.0/1.1.
   [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
   $BaseUrl = if ($env:MORPHIC_BASE_URL) { $env:MORPHIC_BASE_URL } else { '${defaultBase}' }
@@ -227,7 +328,6 @@ ${modelsJson}
     }
     model = 'morphic/${defaultModel}'
   }
-  # UTF-8 without BOM: Set-Content -Encoding UTF8 on 5.1 adds a BOM some JSON readers reject.
   [IO.File]::WriteAllText($Config, ($Body | ConvertTo-Json -Depth 10), (New-Object Text.UTF8Encoding $false))
 
   Write-Host 'OK opencode is connected to Morphic (${models.length} models).' -ForegroundColor Green
@@ -243,143 +343,40 @@ ${modelsJson}
   });
 }
 
-quickstart.get('/opencode.ps1', handleOpencodePs1);
-
-// `opencode auth login <gateway>` fetches <gateway>/.well-known/opencode once; every start re-fetches it and merges `config`,
-// so new models appear without edits. Only ready models are listed and the key never reaches this endpoint.
-// Windows has no /dev/tty, so it logs in via the /windows prefix (a PowerShell prompt).
-
-const OPENCODE_ENV = 'MORPHIC_API_KEY';
-const KEY_PROMPT = 'Morphic API key (mp-...): ';
-const OUTPUT_CAP = Number(process.env.HARD_RESERVE_CAP ?? 16384);
-
-type OpencodeModel = {
-  name: string;
-  limit: { context: number; output: number };
-  reasoning: boolean;
-  tool_call: boolean;
-  attachment: boolean;
-};
-let readyCache: { at: number; models: Record<string, OpencodeModel> } | null = null;
-
-/** Clear quickstart caches after DB changes or between tests. */
-export function resetQuickstartCacheForTests(): void {
-  cached = null;
-  readyCache = null;
-}
-
-async function readyOpencodeModels() {
-  if (readyCache && Date.now() - readyCache.at < CACHE_MS) return readyCache.models;
-  const [models, providers, pool, pools] = await Promise.all([
-    db
-      .select({
-        id: s.models.id,
-        providerId: s.models.providerId,
-        fallbackProviderId: s.models.fallbackProviderId,
-        publicModelId: s.models.publicModelId,
-        displayName: s.models.displayName,
-        contextLength: s.models.contextLength,
-        capabilities: s.models.capabilities,
-        status: s.models.status,
-      })
-      .from(s.models),
-    // Credential columns only decide readiness; nothing from them is returned.
-    db
-      .select({
-        id: s.providers.id,
-        status: s.providers.status,
-        encryptedCredentials: s.providers.encryptedCredentials,
-        credentialReference: s.providers.credentialReference,
-      })
-      .from(s.providers),
-    db
-      .select({
-        modelId: s.modelProviderPool.modelId,
-        providerId: s.modelProviderPool.providerId,
-        isEnabled: s.modelProviderPool.isEnabled,
-        maxOutputTokens: s.modelProviderPool.maxOutputTokens,
-      })
-      .from(s.modelProviderPool)
-      .orderBy(asc(s.modelProviderPool.priority)),
-    routablePools(),
-  ]);
-  const activeModels = models.filter((m) => m.status === 'active');
-  const ready = readyModelIds(activeModels, providers, pool);
-  const maxOut = new Map<string, number>();
-  for (const p of pool) if (p.isEnabled && p.maxOutputTokens && !maxOut.has(p.modelId)) maxOut.set(p.modelId, p.maxOutputTokens);
-  const out: Record<string, OpencodeModel> = Object.fromEntries(
-    activeModels
-      .filter((m) => ready.has(m.id))
-      .map((m) => {
-        const caps = (m.capabilities ?? []).map((c) => c.toLowerCase());
-        return [
-          m.publicModelId,
-          {
-            name: m.displayName,
-            limit: { context: m.contextLength, output: Math.min(maxOut.get(m.id) ?? OUTPUT_CAP, OUTPUT_CAP, m.contextLength) },
-            reasoning: caps.includes('reasoning'),
-            tool_call: !caps.includes('no-tools'),
-            attachment: caps.includes('multimodal') || caps.includes('vision'),
-          },
-        ];
-      }),
-  );
-  const modelIds = new Set(models.map((m) => normalizeModelId(m.publicModelId)));
-  for (const poolEntry of pools.entries) {
-    if (modelIds.has(normalizeModelId(poolEntry.slug))) continue;
-    const caps = poolEntry.capabilities.map((c) => c.toLowerCase());
-    out[poolEntry.slug] = {
-      name: poolEntry.displayName,
-      limit: {
-        context: poolEntry.contextLength,
-        output: Math.min(OUTPUT_CAP, poolEntry.contextLength),
-      },
-      reasoning: caps.includes('reasoning'),
-      tool_call: !caps.includes('no-tools'),
-      attachment: caps.includes('multimodal') || caps.includes('vision'),
-    };
-  }
-  readyCache = { at: Date.now(), models: out };
-  return out;
-}
-
-const opencodeWellKnown = (command: string[]) => async (c: Context) => {
-  const hasCanonicalGateway = Boolean(process.env.NEXT_PUBLIC_GATEWAY_URL?.trim());
-  const cacheHeaders: Record<string, string> = hasCanonicalGateway
-    ? { 'Cache-Control': 'public, max-age=60' }
-    : {
-        // Without a pinned NEXT_PUBLIC_GATEWAY_URL, baseURL depends on Host/X-Forwarded-Proto:
-        // never let a shared CDN cache one caller's derived origin for everyone else.
-        'Cache-Control': 'private, no-store',
-        Vary: 'Host, X-Forwarded-Proto',
-      };
-  return c.json(
-    {
-      auth: { command, env: OPENCODE_ENV },
-      config: {
-        provider: {
-          morphic: {
-            npm: '@ai-sdk/openai-compatible',
-            name: 'Morphic',
-            options: { baseURL: gatewayBase(c), apiKey: `{env:${OPENCODE_ENV}}` },
-            models: await readyOpencodeModels(),
+function opencodeWellKnown(command: string[]) {
+  return async (c: Context) => {
+    const hasCanonicalGateway = Boolean(process.env.NEXT_PUBLIC_GATEWAY_URL?.trim());
+    const cacheHeaders: Record<string, string> = hasCanonicalGateway
+      ? { 'Cache-Control': 'public, max-age=60' }
+      : {
+          'Cache-Control': 'private, no-store',
+          Vary: 'Host, X-Forwarded-Proto',
+        };
+    return c.json(
+      {
+        auth: { command, env: OPENCODE_ENV },
+        config: {
+          provider: {
+            morphic: {
+              npm: '@ai-sdk/openai-compatible',
+              name: 'Morphic',
+              options: { baseURL: gatewayBase(c), apiKey: `{env:${OPENCODE_ENV}}` },
+              models: await readyOpencodeModels(),
+            },
           },
         },
       },
-    },
-    200,
-    cacheHeaders,
-  );
-};
+      200,
+      cacheHeaders,
+    );
+  };
+}
+
+quickstart.get('/opencode.sh', handleOpencodeBash);
+quickstart.get('/opencode.ps1', handleOpencodePs1);
 
 const wellKnown = new Hono();
-wellKnown.get(
-  '/.well-known/opencode',
-  opencodeWellKnown(['sh', '-c', `printf '${KEY_PROMPT}' >&2; read -r k </dev/tty; printf '%s' "$k"`]),
-);
-wellKnown.get(
-  '/windows/.well-known/opencode',
-  opencodeWellKnown(['powershell', '-NoProfile', '-Command', `$k = Read-Host '${KEY_PROMPT.trim()}'; [Console]::Out.Write($k)`]),
-);
+wellKnown.get('/.well-known/opencode', opencodeWellKnown(POSIX_AUTH_COMMAND));
+wellKnown.get('/windows/.well-known/opencode', opencodeWellKnown(POWERSHELL_AUTH_COMMAND));
 
 export { quickstart, wellKnown };

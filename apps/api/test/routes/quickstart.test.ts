@@ -1,5 +1,6 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { db, schema as s } from '@morphic/db';
 import { inArray } from 'drizzle-orm';
 import { app } from '../../src/app';
@@ -161,6 +162,9 @@ test('GET /.well-known/opencode: login command + remote provider config, key sta
     const body = await res.json();
     assert.equal(body.auth.env, 'MORPHIC_API_KEY');
     assert.equal(body.auth.command[0], shell);
+    if (shell === 'powershell') {
+      assert.ok(body.auth.command.join(' ').includes("Read-Host 'Morphic API key (mp-...)'"));
+    }
     const provider = body.config.provider.morphic;
     assert.equal(provider.npm, '@ai-sdk/openai-compatible');
     assert.equal(provider.options.baseURL, 'https://morphic-api.web.id/v1');
@@ -333,4 +337,37 @@ test('quickstart and well-known keep the model publicModelId when a pool slug co
   } finally {
     resetQuickstartCacheForTests();
   }
+});
+
+test('GET /.well-known/opencode auth.command handles non-TTY environments without /dev/tty errors', async () => {
+  const res = await app.request('https://morphic-api.web.id/.well-known/opencode');
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as { auth: { command: string[]; env: string } };
+  const [cmd, ...args] = body.auth.command;
+
+  const baseEnv = { ...process.env };
+  delete baseEnv.MORPHIC_API_KEY;
+
+  const runDetached = (env: NodeJS.ProcessEnv) =>
+    spawnSync('setsid', [cmd!, ...args], {
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      encoding: 'utf8',
+    });
+
+  const missing = runDetached(baseEnv);
+  assert.equal(missing.status, 1);
+  assert.equal(missing.stdout, '');
+  assert.ok(!missing.stderr.includes('cannot open /dev/tty'));
+  assert.ok(missing.stderr.includes('MORPHIC_API_KEY'));
+
+  const whitespace = runDetached({ ...baseEnv, MORPHIC_API_KEY: '   \t  ' });
+  assert.equal(whitespace.status, 1);
+  assert.equal(whitespace.stdout, '');
+  assert.ok(!whitespace.stderr.includes('cannot open /dev/tty'));
+
+  const present = runDetached({ ...baseEnv, MORPHIC_API_KEY: 'mp-test-key-123' });
+  assert.equal(present.status, 0);
+  assert.equal(present.stdout, 'mp-test-key-123');
+  assert.equal(present.stderr, '');
 });
