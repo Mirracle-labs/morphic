@@ -8,7 +8,7 @@ export const MAKER_BY_PREFIX: Record<string, { maker: string; logo: string }> = 
   deepseek: { maker: 'DeepSeek', logo: '/logos/catalog/deepseek.svg' },
   qwen: { maker: 'Qwen', logo: '/logos/catalog/qwen.svg' },
   alibaba: { maker: 'Alibaba', logo: '/logos/catalog/alibaba.svg' },
-  moonshotai: { maker: 'MoonshotAI', logo: '/logos/catalog/kimi.svg' },
+  moonshotai: { maker: 'MoonshotAI', logo: '/logos/kimi-color.svg' },
   'x-ai': { maker: 'xAI', logo: '/logos/catalog/grok.svg' },
   'z-ai': { maker: 'Z.ai', logo: '/logos/catalog/zai.svg' },
   minimax: { maker: 'MiniMax', logo: '/logos/catalog/minimax.svg' },

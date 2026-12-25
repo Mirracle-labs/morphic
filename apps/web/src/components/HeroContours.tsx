@@ -3,8 +3,9 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import still from '@/data/hero-contours.json';
 
-// Topographic contour field that bends around the pointer. The server renders the first frame as SVG; once idle,
-// a WebGL2 shader continues from it and pauses offscreen. The drift is slow, so it runs under reduced motion too.
+// Topographic contour field that bends around the pointer. The server renders the first frame as SVG; after
+// load and first interaction (or a short idle delay), a WebGL2 shader continues from it and pauses offscreen.
+// Respects prefers-reduced-motion and Save-Data, and stays on the SVG still on software renderers.
 
 const VERT = `#version 300 es
 in vec2 p;
@@ -87,31 +88,25 @@ function compile(gl: WebGL2RenderingContext, type: number, src: string) {
   return s;
 }
 
-/** Run `task` once the page has loaded and the main thread is free. Returns a cancel function. */
-function whenIdle(task: () => void): () => void {
-  let cancel = () => {};
-  const queue = () => {
-    // Safari has no requestIdleCallback.
-    if (typeof window.requestIdleCallback === 'function') {
-      const id = window.requestIdleCallback(task, { timeout: 2000 });
-      cancel = () => window.cancelIdleCallback(id);
-    } else {
-      const id = window.setTimeout(task, 200);
-      cancel = () => window.clearTimeout(id);
-    }
-  };
-  if (document.readyState === 'complete') queue();
-  else window.addEventListener('load', queue, { once: true });
-  return () => {
-    window.removeEventListener('load', queue);
-    cancel();
-  };
+/** Respect reduced motion and Save-Data so low-power/accessibility setups stay on the crisp SVG still. */
+function shouldRunLiveField(): boolean {
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return false;
+  const nav = navigator as Navigator & { connection?: { saveData?: boolean } };
+  if (nav.connection?.saveData) return false;
+  return true;
 }
 
-/** Draw the live field on `canvas`. Returns a stop function, or undefined without WebGL2. */
+/** Draw the live field on `canvas`. Returns a stop function, or undefined without WebGL2 / hardware GPU. */
 function startField(canvas: HTMLCanvasElement, onFirstDraw: () => void): (() => void) | undefined {
   const gl = canvas.getContext('webgl2', { antialias: false, alpha: true });
   if (!gl) return;
+
+  // Skip CPU software renderers (SwiftShader, llvmpipe, etc.) so main thread stays responsive.
+  const debugInfo = gl.getExtension('WEBGL_debug_renderer_info');
+  if (debugInfo) {
+    const renderer = String(gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL) ?? '');
+    if (/swiftshader|llvmpipe|software|microsoft basic render/i.test(renderer)) return;
+  }
 
   const prog = gl.createProgram()!;
   gl.attachShader(prog, compile(gl, gl.VERTEX_SHADER, VERT));
@@ -139,11 +134,11 @@ function startField(canvas: HTMLCanvasElement, onFirstDraw: () => void): (() => 
   let start = 0; // set by the first draw, so the field begins exactly at the still
 
   // Perf budget: the field is soft background texture.
-  // On mobile screens, render at 0.45x scale (hardware bilinear upscaled by GPU) and ~24fps (42ms).
-  // This maintains the exact same slow drifting contour visual while cutting GPU fillrate by ~65%.
+  // On mobile screens, render at 0.45x scale (hardware bilinear upscaled by GPU) and ~15fps (66ms);
+  // on desktop, ~20fps (50ms). Keeps the slow drifting contour look while lowering main-thread/GPU load.
   const isMobile = window.innerWidth < 768;
   const RENDER_SCALE = isMobile ? 0.45 : 0.75;
-  const FRAME_MS = isMobile ? 42 : 33;
+  const FRAME_MS = isMobile ? 66 : 50;
   let lastDraw = 0;
 
   const resize = () => {
@@ -222,13 +217,36 @@ export default function HeroContours({ className = '' }: { className?: string })
 
   useEffect(() => {
     const canvas = ref.current;
-    if (!canvas) return;
+    if (!canvas || !shouldRunLiveField()) return;
     let stop: (() => void) | undefined;
-    const cancel = whenIdle(() => {
+    let started = false;
+    let timer = 0;
+    const events = ['pointermove', 'scroll', 'keydown', 'touchstart'] as const;
+
+    const cleanupDeferred = () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('load', scheduleStart);
+      for (const e of events) window.removeEventListener(e, begin);
+    };
+
+    const begin = () => {
+      if (started) return;
+      started = true;
+      cleanupDeferred();
       stop = startField(canvas, () => setLive(true));
-    });
+    };
+
+    const scheduleStart = () => {
+      if (started) return;
+      timer = window.setTimeout(begin, 2500);
+      for (const e of events) window.addEventListener(e, begin, { once: true, passive: true });
+    };
+
+    if (document.readyState === 'complete') scheduleStart();
+    else window.addEventListener('load', scheduleStart, { once: true });
+
     return () => {
-      cancel();
+      cleanupDeferred();
       stop?.();
     };
   }, []);

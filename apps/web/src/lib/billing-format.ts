@@ -321,7 +321,7 @@ export function buildPricingMatrix(
           { name: en ? 'Requests at once per key' : 'Request bersamaan per key', cells: sameForAll(String(limits.concurrentPerKey)) },
           { name: en ? 'OpenAI-compatible API (/v1)' : 'API kompatibel OpenAI (/v1)', cells: sameForAll(true) },
           { name: en ? 'Streaming (SSE)' : 'Streaming (SSE)', cells: sameForAll(true) },
-          { name: en ? 'Payment' : 'Pembayaran', cells: sameForAll(en ? 'PayPal (USD)' : 'QRIS (Rupiah)') },
+          { name: en ? 'Payment' : 'Pembayaran', cells: sameForAll(en ? 'QRIS (IDR) · PayPal (USD $5+)' : 'QRIS (Rupiah) · PayPal (USD $5+)') },
         ],
       },
     ],

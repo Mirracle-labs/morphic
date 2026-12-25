@@ -1,6 +1,6 @@
 'use client';
 
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 
 export type Currency = 'IDR' | 'USD';
 
@@ -59,7 +59,7 @@ export function CurrencyProvider({
     }
   }, [initialCurrency, detectedCountry]);
 
-  const setCurrency = (newCurrency: Currency) => {
+  const setCurrency = useCallback((newCurrency: Currency) => {
     setCurrencyState(newCurrency);
     try {
       localStorage.setItem('morphic_currency', newCurrency);
@@ -67,10 +67,15 @@ export function CurrencyProvider({
     } catch {
       // LocalStorage unavailable
     }
-  };
+  }, []);
+
+  const value = useMemo(
+    () => ({ currency, setCurrency, detectedCountry }),
+    [currency, setCurrency, detectedCountry],
+  );
 
   return (
-    <CurrencyContext.Provider value={{ currency, setCurrency, detectedCountry }}>
+    <CurrencyContext.Provider value={value}>
       {children}
     </CurrencyContext.Provider>
   );

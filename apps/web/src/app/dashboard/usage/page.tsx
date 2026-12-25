@@ -3,6 +3,8 @@ import { AutoRefresh } from '@/components/AutoRefresh';
 import { loadAnalytics, parseRange } from '@/lib/usage-analytics';
 import { UsageView } from './usage-view';
 
+export const metadata = { title: 'Usage' };
+
 export default async function UsagePage(props: { searchParams?: Promise<{ range?: string }> }) {
   const user = await requireUser();
   const days = parseRange((await props.searchParams)?.range);

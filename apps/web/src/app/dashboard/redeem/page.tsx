@@ -4,6 +4,8 @@ import { getCouponsPageAction, getGiftHistoryPageAction, requireUser } from '@/l
 import { getIdrPerUsd, IDR_PER_USD } from '@/lib/money';
 import { RedeemView } from './redeem-view';
 
+export const metadata = { title: 'Rewards' };
+
 const EMPTY_PAGE = { items: [], page: 1, lastPage: 1, total: 0, capped: false, hasNext: false };
 
 // Same view for every role. Admins create codes in the admin panel (/admin/codes).

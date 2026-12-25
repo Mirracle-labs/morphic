@@ -67,26 +67,6 @@ const FAQS: FaqItem[] = [
   },
 ];
 
-/** Answer text that resolves word by word out of a soft blur. */
-function RevealText({ text }: { text: string }) {
-  return (
-    <>
-      {text.split(' ').map((w, i) => (
-        <motion.span
-          key={`${w}-${i}`}
-          initial={{ opacity: 0, filter: 'blur(6px)', y: 4 }}
-          animate={{ opacity: 1, filter: 'blur(0px)', y: 0 }}
-          transition={{ duration: 0.4, delay: 0.08 + i * 0.012, ease: EASE }}
-          className="inline-block"
-        >
-          {w}
-          {' '}
-        </motion.span>
-      ))}
-    </>
-  );
-}
-
 export default function MarketingFaq() {
   const { locale, t } = useTranslation();
   const [openIndex, setOpenIndex] = useState<number | null>(0);
@@ -197,9 +177,16 @@ export default function MarketingFaq() {
                         transition={{ duration: 0.5, ease: EASE }}
                         className="relative overflow-hidden"
                       >
-                        <p suppressHydrationWarning className="px-5 pb-6 pl-[3.25rem] text-[15px] leading-relaxed text-neutral-300">
-                          <RevealText key={locale} text={answer} />
-                        </p>
+                        <motion.p
+                          key={locale}
+                          initial={{ opacity: 0, y: 6 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          transition={{ duration: 0.3, ease: EASE }}
+                          suppressHydrationWarning
+                          className="px-5 pb-6 pl-[3.25rem] text-[15px] leading-relaxed text-neutral-300"
+                        >
+                          {answer}
+                        </motion.p>
                       </motion.div>
                     )}
                   </AnimatePresence>

@@ -1,10 +1,18 @@
 export const dynamic = 'force-dynamic';
 
+import type { Metadata } from 'next';
 import { redirect } from 'next/navigation';
 import { getOwnBalance, getOwnTokenPackRemaining, getSessionWithRetry, isCurrentUserAdmin } from '@/lib/actions';
 import { loginUrlForCurrentPage } from '@/lib/login-redirect';
 import { getIdrPerUsd, IDR_PER_USD } from '@/lib/money';
 import { DashboardShell } from '@/components/DashboardShell';
+
+export const metadata: Metadata = {
+  title: {
+    default: 'Dashboard · Morphic',
+    template: '%s · Morphic',
+  },
+};
 
 export default async function DashboardLayout({ children }: { children: React.ReactNode }) {
   const session = await getSessionWithRetry();

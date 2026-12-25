@@ -94,7 +94,7 @@ export const en = {
       step3Badge: 'OpenAI Format',
       step4Num: '04',
       step4Title: 'Start coding',
-      step4Desc: 'Pick a model and send prompts. Up to 180 requests per minute, with automatic failover between providers.',
+      step4Desc: 'Pick a model and send prompts. Up to 120 requests per minute, with automatic failover between providers.',
       step4Badge: 'High Concurrency',
       ctaLoggedIn: 'Open API Keys Panel',
       ctaGuest: 'Get your API key',
@@ -124,7 +124,7 @@ export const en = {
       getStartedBtn: 'Get your API key',
       viewModelsBtn: 'View all models',
       manageKeysBtn: 'Manage Keys',
-      trustNote: 'Instant QRIS payment · Up to 180 RPM · OpenAI SDK compatible',
+      trustNote: 'Instant QRIS payment · Up to 120 RPM · OpenAI SDK compatible',
     },
     login: {
       backHome: 'Back to Home',

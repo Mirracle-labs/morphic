@@ -1,7 +1,7 @@
 'use client';
 
 import { HelpCircle } from 'lucide-react';
-import { type DocsCtx } from '../docs-parts';
+import { BASE_URL, type DocsCtx } from '../docs-parts';
 
 export function ErrorCodesSection({ ctx }: { ctx: DocsCtx }) {
   const { isId } = ctx;
@@ -104,8 +104,8 @@ export function ErrorCodesSection({ ctx }: { ctx: DocsCtx }) {
               <p className="leading-relaxed">
                 <strong className="font-semibold text-amber-950">Penting:</strong>{' '}
                 {isId
-                  ? 'Jika Cursor menampilkan peringatan "Connection failed", pastikan tidak menambahkan garis miring di akhir URL: gunakan persis ${BASE_URL} (bukan .../v1/).'
-                  : 'If Cursor displays "Connection failed", ensure there is no trailing slash: use strictly ${BASE_URL} (not .../v1/).'}
+                  ? `Jika Cursor menampilkan peringatan "Connection failed", pastikan tidak menambahkan garis miring di akhir URL: gunakan persis ${BASE_URL} (bukan .../v1/).`
+                  : `If Cursor displays "Connection failed", ensure there is no trailing slash: use strictly ${BASE_URL} (not .../v1/).`}
               </p>
             </div>
           </section>

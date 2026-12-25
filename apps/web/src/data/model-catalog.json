@@ -43,7 +43,7 @@
    "name": "DeepSeek V4.1 Flash 1017",
    "maker": "DeepSeek",
    "makerLogo": "/logos/catalog/deepseek.svg",
-   "description": "Only DeepPeek and Alibaba Cloud providers are version 1017, while other providers are still old version. DeepSeek V4.1 Flash is a 552B-parameter MoE model built on a new causal encoder-decoder architecture, designed for higher capability, faster reasoning, higher throughput, and lower serving cost. It natively supports multimodal visual understanding and delivers flagship-level intelligence with significantly reduced KV cache requirements, making it well suited for high-throughput and cost-sensitive agentic workloads.",
+   "description": "Only DeepSeek and Alibaba Cloud providers are version 1017, while other providers are still old version. DeepSeek V4.1 Flash is a 552B-parameter MoE model built on a new causal encoder-decoder architecture, designed for higher capability, faster reasoning, higher throughput, and lower serving cost. It natively supports multimodal visual understanding and delivers flagship-level intelligence with significantly reduced KV cache requirements, making it well suited for high-throughput and cost-sensitive agentic workloads.",
    "aliases": [
     "deepseek-flash",
     "deepseek-v4.1-flash"

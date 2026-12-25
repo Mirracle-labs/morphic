@@ -1,6 +1,8 @@
 import { requireUser, getUsageLogsAction } from '@/lib/actions';
 import { LogsView } from './logs-view';
 
+export const metadata = { title: 'Logs' };
+
 export default async function LogsPage() {
   await requireUser();
   const res = await getUsageLogsAction().catch((err) => {

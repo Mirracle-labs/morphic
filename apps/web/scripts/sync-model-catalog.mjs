@@ -88,7 +88,7 @@ const logo = (url) => {
 };
 
 // Upstream ships a generic placeholder for some makers; use our vendored LobeHub mark instead.
-const MAKER_LOGO_OVERRIDE = { Baidu: '/logos/baidu-color.svg' };
+const MAKER_LOGO_OVERRIDE = { Baidu: '/logos/baidu-color.svg', 'Moonshot AI': '/logos/kimi-color.svg', MoonshotAI: '/logos/kimi-color.svg' };
 
 const models = raw.map((m) => ({
   slug: m.slug,

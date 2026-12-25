@@ -8,6 +8,8 @@ import { loadActivePackages } from '@/lib/public-packages';
 import { memo } from '@/lib/memo';
 import { getIdrPerUsd, IDR_PER_USD } from '@/lib/money';
 import { LIVE_TTL_MS } from '@/lib/refresh';
+
+export const metadata = { title: 'Billing' };
 import type { PoolCard } from '@/components/TierCards';
 
 const EMPTY_PAGE = { items: [], page: 1, lastPage: 1, total: 0, capped: false, hasNext: false };

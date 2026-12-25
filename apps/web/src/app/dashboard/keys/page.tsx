@@ -3,6 +3,8 @@ import { KeysView } from './keys-view';
 
 export const dynamic = 'force-dynamic';
 
+export const metadata = { title: 'API Keys' };
+
 export default async function KeysPage() {
   let keys: any[] = [];
 
