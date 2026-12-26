@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { checkEdgeRateLimit } from '@/lib/edge-rate-limit';
+import { extractClientIp } from '@/lib/client-ip';
+import { parseGeoCountry } from '@morphic/shared/admin-step-up';
 
 const BLOCKED_TOOLS_REGEX =
   /\b(k6|wrk|autocannon|siege|hey|artillery|vegeta|sqlmap|nuclei|nikto|masscan|zgrab|nessus|openvas|gobuster|dirbuster|wfuzz)\b/i;
@@ -23,7 +25,7 @@ function maintenanceResponse(pathname: string): NextResponse {
   );
 }
 
-export function middleware(req: NextRequest) {
+export function proxy(req: NextRequest) {
   const pathname = req.nextUrl.pathname;
 
   if (process.env.MAINTENANCE_MODE === 'true') return maintenanceResponse(pathname);
@@ -47,9 +49,8 @@ export function middleware(req: NextRequest) {
     return NextResponse.redirect(verifyUrl, 307);
   }
 
-  // 2. Extract Client IP
-  const forwardedFor = req.headers.get('x-forwarded-for');
-  const clientIp = forwardedFor ? forwardedFor.split(',')[0].trim() : (req.headers.get('x-real-ip') || 'unknown');
+  // 2. Extract Client IP (trusted proxy hop / Netlify edge header)
+  const clientIp = extractClientIp(req.headers);
 
   const userAgent = req.headers.get('user-agent') || '';
 
@@ -131,17 +132,14 @@ export function middleware(req: NextRequest) {
     );
   };
 
-  const rawCountry =
-    req.headers.get('cf-ipcountry') ||
-    req.headers.get('x-vercel-ip-country') ||
-    req.headers.get('x-country-code');
-
+  const fallbackCountry = req.headers.get('cf-ipcountry') || req.headers.get('x-country-code');
   const detectedCountry =
-    rawCountry && rawCountry !== 'XX' && rawCountry !== 'T1'
-      ? rawCountry.toUpperCase()
+    parseGeoCountry(req.headers) ??
+    (fallbackCountry && fallbackCountry !== 'XX' && fallbackCountry !== 'T1'
+      ? fallbackCountry.toUpperCase()
       : isPrivateOrLocalIp(clientIp)
         ? 'ID'
-        : 'US';
+        : 'US');
 
   const cookieCurrency = req.cookies.get('morphic_currency')?.value;
   const currency =

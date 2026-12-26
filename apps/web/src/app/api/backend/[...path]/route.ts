@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { auth } from '@/lib/auth';
 import { sessionExpiredResponse } from '@/lib/session-expired-response';
 import { MAX_API_KEYS_PER_USER } from '@/lib/gateway-limits';
+import { extractClientIp } from '@/lib/client-ip';
 
 interface AllowedRoute {
   prefix: string;
@@ -52,8 +53,7 @@ async function proxyRequest(req: NextRequest) {
   const rawPath = url.pathname.replace(/^\/api\/backend/, '') || '/';
 
   // 1. IP Rate Limiting Before any DB or Session Check
-  const forwardedFor = req.headers.get('x-forwarded-for');
-  const clientIp = forwardedFor ? forwardedFor.split(',')[0].trim() : (req.headers.get('x-real-ip') || 'unknown');
+  const clientIp = extractClientIp(req.headers);
 
   if (!checkProxyRateLimit(clientIp, 60, 60_000)) {
     return NextResponse.json(

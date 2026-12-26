@@ -94,7 +94,7 @@ export const id = {
       step3Badge: 'OpenAI Format',
       step4Num: '04',
       step4Title: 'Mulai coding',
-      step4Desc: 'Pilih model dan kirim prompt. Hingga 180 request per menit, dengan failover otomatis antar provider.',
+      step4Desc: 'Pilih model dan kirim prompt. Hingga 120 request per menit, dengan failover otomatis antar provider.',
       step4Badge: 'High Concurrency',
       ctaLoggedIn: 'Buka Panel API Keys',
       ctaGuest: 'Ambil API key',
@@ -124,7 +124,7 @@ export const id = {
       getStartedBtn: 'Ambil API key',
       viewModelsBtn: 'Lihat semua model',
       manageKeysBtn: 'Kelola API Key',
-      trustNote: 'Pembayaran QRIS instan · Hingga 180 RPM · Kompatibel format OpenAI SDK',
+      trustNote: 'Pembayaran QRIS instan · Hingga 120 RPM · Kompatibel format OpenAI SDK',
     },
     login: {
       backHome: 'Kembali ke Beranda',

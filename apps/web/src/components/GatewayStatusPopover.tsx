@@ -5,7 +5,7 @@ import { ChevronDown } from 'lucide-react';
 import { useTranslation } from '@/lib/i18n';
 
 const HEALTH_ENDPOINT = '/api/health';
-const PING_INTERVAL_MS = 60_000;
+const PING_INTERVAL_MS = 300_000;
 
 type GatewayState = 'checking' | 'operational' | 'degraded';
 

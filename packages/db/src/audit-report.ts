@@ -25,7 +25,7 @@ export interface AuditHandle {
 }
 
 export function auditDir(): string {
-  return process.env.DB_AUDIT_DIR?.trim() || path.join(os.homedir(), '.morphic-audit');
+  return process.env.DB_AUDIT_DIR?.trim() || path.join(/* turbopackIgnore: true */ os.homedir(), '.morphic-audit');
 }
 
 /** `host:port/database`, never credentials or query parameters. */
@@ -49,7 +49,7 @@ function gitVersion(): string {
 const sha256 = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
 
 function listReports(dir: string): string[] {
-  return fs.readdirSync(dir).filter((f) => f.endsWith('.json')).sort();
+  return fs.readdirSync(/* turbopackIgnore: true */ dir).filter((f) => f.endsWith('.json')).sort();
 }
 
 /**
@@ -64,8 +64,8 @@ export function startAudit(input: {
   details?: Record<string, unknown>;
 }): AuditHandle {
   const dir = auditDir();
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  fs.chmodSync(dir, 0o700);
+  fs.mkdirSync(/* turbopackIgnore: true */ dir, { recursive: true, mode: 0o700 });
+  fs.chmodSync(/* turbopackIgnore: true */ dir, 0o700);
 
   const previous = listReports(dir).at(-1) ?? null;
   const startedAt = new Date().toISOString();
@@ -80,12 +80,12 @@ export function startAudit(input: {
     source: auditTarget(input.sourceUrl),
     destination: auditTarget(input.destinationUrl),
     previousReport: previous,
-    previousSha256: previous ? sha256(fs.readFileSync(path.join(dir, previous))) : null,
+    previousSha256: previous ? sha256(fs.readFileSync(/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ dir, previous))) : null,
     details: input.details ?? {},
   };
   const name = `${startedAt.replace(/[:.]/g, '-')}-${input.operation}-${randomBytes(3).toString('hex')}.json`;
-  const file = path.join(dir, name);
-  fs.writeFileSync(file, `${JSON.stringify(report, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
+  const file = path.join(/* turbopackIgnore: true */ dir, name);
+  fs.writeFileSync(/* turbopackIgnore: true */ file, `${JSON.stringify(report, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
 
   return {
     file,
@@ -109,13 +109,13 @@ export function startAudit(input: {
  */
 export function verifyAuditChain(): { reports: number; problems: string[] } {
   const dir = auditDir();
-  if (!fs.existsSync(dir)) return { reports: 0, problems: [] };
+  if (!fs.existsSync(/* turbopackIgnore: true */ dir)) return { reports: 0, problems: [] };
   const problems: string[] = [];
   const names = listReports(dir);
   names.forEach((name, i) => {
     let report: AuditReport;
     try {
-      report = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')) as AuditReport;
+      report = JSON.parse(fs.readFileSync(/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ dir, name), 'utf8')) as AuditReport;
     } catch {
       problems.push(`${name}: unreadable`);
       return;
@@ -124,7 +124,7 @@ export function verifyAuditChain(): { reports: number; problems: string[] } {
     const expected = names[i - 1] ?? null;
     if (report.previousReport !== expected) {
       problems.push(`${name}: previous report is ${report.previousReport ?? 'none'}, found ${expected ?? 'none'}`);
-    } else if (expected && report.previousSha256 !== sha256(fs.readFileSync(path.join(dir, expected)))) {
+    } else if (expected && report.previousSha256 !== sha256(fs.readFileSync(/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ dir, expected)))) {
       problems.push(`${expected}: content changed after ${name} was written`);
     }
   });

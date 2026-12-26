@@ -225,17 +225,17 @@ export function ModelsView({ initialModels, pools }: { initialModels: any[]; poo
               <dl className="grid grid-cols-3 gap-3 text-sm">
                 <div>
                   <dt className="text-xs text-neutral-600">{locale === 'en' ? 'Input' : 'Masuk'}</dt>
-                  <dd className="font-mono font-semibold text-neutral-950">{fmtMultiplier(m.inputCreditsPer1m)}</dd>
+                  <dd className="font-mono font-semibold text-neutral-950">{fmtMultiplier(m.inputCreditsPer1m, locale === 'en')}</dd>
                   {m.cachedInputCreditsPer1m != null &&
                     m.cachedInputCreditsPer1m !== m.inputCreditsPer1m && (
                       <dd className="text-[10px] text-neutral-500">
-                        {locale === 'en' ? 'cached' : 'cache'} {fmtMultiplier(m.cachedInputCreditsPer1m)}
+                        {locale === 'en' ? 'cached' : 'cache'} {fmtMultiplier(m.cachedInputCreditsPer1m, locale === 'en')}
                       </dd>
                     )}
                 </div>
                 <div>
                   <dt className="text-xs text-neutral-600">{locale === 'en' ? 'Output' : 'Keluar'}</dt>
-                  <dd className="font-mono font-semibold text-neutral-950">{fmtMultiplier(m.outputCreditsPer1m)}</dd>
+                  <dd className="font-mono font-semibold text-neutral-950">{fmtMultiplier(m.outputCreditsPer1m, locale === 'en')}</dd>
                 </div>
                 <div>
                   <dt className="text-xs text-neutral-600">{locale === 'en' ? 'Context' : 'Konteks'}</dt>
@@ -374,7 +374,7 @@ export function ModelsView({ initialModels, pools }: { initialModels: any[]; poo
                       <div className="space-y-0.5">
                         <div className="text-neutral-600">
                           <span className="text-neutral-400 text-[10px]">{locale === 'en' ? 'Input: ' : 'Masuk: '}</span>
-                          <span className="font-semibold text-neutral-900">{fmtMultiplier(m.inputCreditsPer1m)}</span>
+                          <span className="font-semibold text-neutral-900">{fmtMultiplier(m.inputCreditsPer1m, locale === 'en')}</span>
                           <span className="text-neutral-400 text-[10px] ml-1">≈ {fmtIdrPer1m(m.inputCreditsPer1m)}</span>
                         </div>
                         {m.cachedInputCreditsPer1m != null &&
@@ -384,7 +384,7 @@ export function ModelsView({ initialModels, pools }: { initialModels: any[]; poo
                                 {locale === 'en' ? 'Cached in: ' : 'Cache masuk: '}
                               </span>
                               <span className="font-semibold text-neutral-900">
-                                {fmtMultiplier(m.cachedInputCreditsPer1m)}
+                                {fmtMultiplier(m.cachedInputCreditsPer1m, locale === 'en')}
                               </span>
                               <span className="text-neutral-400 text-[10px] ml-1">
                                 ≈ {fmtIdrPer1m(m.cachedInputCreditsPer1m)}
@@ -393,7 +393,7 @@ export function ModelsView({ initialModels, pools }: { initialModels: any[]; poo
                           )}
                         <div className="text-neutral-600">
                           <span className="text-neutral-400 text-[10px]">{locale === 'en' ? 'Output: ' : 'Keluar: '}</span>
-                          <span className="font-semibold text-neutral-900">{fmtMultiplier(m.outputCreditsPer1m)}</span>
+                          <span className="font-semibold text-neutral-900">{fmtMultiplier(m.outputCreditsPer1m, locale === 'en')}</span>
                           <span className="text-neutral-400 text-[10px] ml-1">≈ {fmtIdrPer1m(m.outputCreditsPer1m)}</span>
                         </div>
                       </div>

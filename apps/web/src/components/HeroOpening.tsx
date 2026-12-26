@@ -83,6 +83,7 @@ export default function HeroOpening({ isLoggedIn = false }: HeroOpeningProps) {
         <div className="mx-auto flex w-full max-w-6xl flex-col items-center px-4 sm:px-6 pt-28 sm:pt-32 pb-20 sm:pb-24 text-center">
           <motion.div style={{ y: copyY, opacity: copyOpacity }} className="flex flex-col items-center">
             <h1
+              aria-label={`${headline1} ${headline2}`}
               suppressHydrationWarning
               className="font-heading text-[2.6rem] sm:text-6xl md:text-7xl lg:text-[4.75rem] font-extrabold tracking-tight leading-[1.02] mb-5 sm:mb-6 text-balance max-w-5xl"
             >

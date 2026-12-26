@@ -12,6 +12,9 @@ import { AutoRefresh } from '@/components/AutoRefresh';
 import { hasStoredCredentials } from '@/lib/models-data';
 import { getIdrPerUsd, IDR_PER_USD } from '@/lib/money';
 
+// The layout's title template does not apply to a page in the same segment.
+export const metadata = { title: { absolute: 'Overview · Morphic' } };
+
 interface BalanceSnapshot {
   credits: number;
   updatedAt: string | null;

@@ -3,6 +3,7 @@
 'use client';
 
 import React, { Fragment, useEffect, useState } from 'react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import Image from 'next/image';
 import { usePathname } from 'next/navigation';
@@ -13,8 +14,12 @@ import { SignOutButton } from '@/app/dashboard/sign-out';
 import GitHubIcon from '@/components/icons/GitHubIcon';
 import LinkedInIcon from '@/components/icons/LinkedInIcon';
 import { SUPPORT_EMAIL } from '@/lib/contact';
-import { NotificationsDrawer } from '@/components/NotificationsDrawer';
 import NavMenu, { analyticsItems } from '@/components/NavMenu';
+
+const NotificationsDrawer = dynamic(
+  () => import('@/components/NotificationsDrawer').then((m) => m.NotificationsDrawer),
+  { ssr: false, loading: () => <span className="w-9 h-9 inline-block" aria-hidden="true" /> },
+);
 import { useLocalStorage } from '@/lib/use-local-storage';
 import {
   BarChart3,

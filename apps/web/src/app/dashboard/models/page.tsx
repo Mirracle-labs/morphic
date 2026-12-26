@@ -9,6 +9,8 @@ import { ModelsView } from './models-view';
 import { hasStoredCredentials } from '@/lib/models-data';
 import type { PoolCard } from '@/components/TierCards';
 
+export const metadata = { title: 'Models' };
+
 async function loadDashboardModels() {
   return memo('dashboard:models:catalog', LIVE_TTL_MS, async () => {
     const [rows, providers, pool, poolRows] = await Promise.all([
